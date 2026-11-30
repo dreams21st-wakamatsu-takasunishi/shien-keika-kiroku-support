@@ -80,7 +80,14 @@ async function check(page){
  await page.getByRole('button',{name:'保護者への共有文を開く',exact:true}).click();
  const text=page.getByRole('textbox',{name:'保護者への共有文の下書き'}),copy=page.getByRole('button',{name:'確認してコピー',exact:true});await until(async()=>await text.isEnabled(),'parent load pending');
  assert(!(await text.inputValue()).includes('ひなた'),'other-child free text automatically included');assert(await copy.isDisabled(),'copy before acknowledgement');
- await text.fill('本日は算数のプリントに取り組みました。空欄が残ったため、引き続き確認します。');await page.getByRole('button',{name:'下書き保存',exact:true}).click();await page.getByText('共有文の下書きを保存しました。',{exact:true}).waitFor();
+ const generated=await text.inputValue();
+ assert(generated.startsWith('お世話になっております🍀\n')&&generated.split('\n\n').length>=4&&!generated.includes('架空職員A'),'new paragraphs and greeting; no implicit signature');
+ const edited='本日は算数のプリントに取り組みました。空欄が残ったため、引き続き確認します。';
+ await text.fill(edited);await page.getByLabel('署名（任意）',{exact:true}).fill('教室長 架空職員');
+ const addSignature=page.getByRole('button',{name:'末尾に署名を追加',exact:true});await addSignature.click();
+ assert(await text.inputValue()===edited+'\n\n教室長 架空職員'&&await addSignature.isDisabled(),'signature preserves manual edits and is not duplicated');
+ checks.push('polite paragraphs and explicit signature');
+ await page.getByRole('button',{name:'下書き保存',exact:true}).click();await page.getByText('共有文の下書きを保存しました。',{exact:true}).waitFor();
  const original=draft.body;await page.getByRole('button',{name:'共有文を閉じる',exact:true}).click();await page.getByRole('button',{name:'保護者への共有文を開く',exact:true}).click();await until(async()=>await text.isEnabled(),'reopen pending');assert(await text.inputValue()===original,'saved manual edits overwritten');
  await page.getByRole('checkbox',{name:/児童・日付・送信先を確認/}).check();await copy.click();await until(async()=>(await page.evaluate(()=>window.__copies.length))===1,'copy failed');assert(draft.body===original,'copy changed draft');assert((await page.getByRole('status').textContent()).includes('送信済みにはしていません'),'copy treated as sent');checks.push('private draft retained and reviewed copy is not sending');
  sourceVersion=2;await page.evaluate(()=>window.__parentShare.changeSource());assert(await copy.isDisabled(),'stale source copy not disabled');assert(await text.inputValue()===original,'source change replaced edits');

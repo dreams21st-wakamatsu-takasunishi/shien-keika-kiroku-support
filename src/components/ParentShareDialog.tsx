@@ -2,13 +2,14 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Copy,RefreshCw,Save,Trash2,X} from 'lucide-react';
 import type {SupportRecord} from '../types';
-import {buildParentShareProposal,composeParentShare,parentShareSourceKey} from '../utils/parentShare';
+import {appendParentShareSignature,buildParentShareProposal,composeParentShare,parentShareSourceKey,PARENT_SHARE_SIGNATURE_LIMIT} from '../utils/parentShare';
 import {deleteParentShareDraft,loadParentShareDraft,saveParentShareDraft,type ParentShareDraft} from '../services/parentShareService';
 
 export function ParentShareDialog({record,remote,onClose}:{record:SupportRecord;remote:boolean;onClose:()=>void}){
  const proposal=useMemo(()=>buildParentShareProposal(record),[record]);
  const [selection,setSelection]=useState(()=>new Set(proposal.candidates.filter(c=>c.selected).map(c=>c.id)));
  const [text,setText]=useState(()=>composeParentShare(proposal.candidates,selection));
+ const [signature,setSignature]=useState('');
  const [draft,setDraft]=useState<ParentShareDraft|null>(null),[dirty,setDirty]=useState(false),[busy,setBusy]=useState(remote),[error,setError]=useState(''),[message,setMessage]=useState(''),[ack,setAck]=useState(false);
  const source=useRef(proposal.sourceKey),loadedSource=useRef(record.updatedAt),dirtyRef=useRef(false),dialog=useRef<HTMLElement>(null),mounted=useRef(true),running=useRef(false);
  dirtyRef.current=dirty;
@@ -17,6 +18,8 @@ export function ParentShareDialog({record,remote,onClose}:{record:SupportRecord;
  useEffect(()=>{if(!remote)return;let active=true;setBusy(true);loadParentShareDraft(record.id).then(saved=>{if(!active)return;if(saved){setDraft(saved);setText(saved.body);setDirty(false);loadedSource.current=saved.source_updated_at;}}).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setBusy(false);});return()=>{active=false;};},[record.id,remote]);
  useEffect(()=>{const guard=(e:BeforeUnloadEvent)=>{if(dirtyRef.current){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',guard);return()=>window.removeEventListener('beforeunload',guard);},[]);
  const close=()=>{if(busy||running.current)return;if(dirtyRef.current&&!window.confirm('共有文に未保存の変更があります。保存せずに閉じますか？'))return;onClose();};
+ const editText=(next:string)=>{dirtyRef.current=true;setText(next);setDirty(true);setAck(false);};
+ const signedText=appendParentShareSignature(text,signature);
  const regenerate=()=>{
   if((dirty||draft)&&!window.confirm('現在の共有文を、選択した掲載候補から作り直します。手直しした文章は置き換わります。続けますか？'))return;
   const selected=stale?new Set(proposal.candidates.filter(c=>c.selected).map(c=>c.id)):selection;
@@ -51,7 +54,15 @@ export function ParentShareDialog({record,remote,onClose}:{record:SupportRecord;
     <button type="button" disabled={busy} onClick={regenerate} className="mt-2 min-h-11 rounded-xl border border-teal-300 bg-teal-50 px-3 text-sm font-bold text-teal-900"><RefreshCw className="mr-1 inline h-4 w-4"/>選択候補から再作成</button>
     <div className="mt-4 space-y-2">{proposal.warnings.map(w=><p key={w} className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">{w}</p>)}</div>
    </div>
-   <div className="min-w-0"><label className="text-sm font-bold">共有文の下書き<textarea aria-label="保護者への共有文の下書き" rows={10} maxLength={4000} disabled={busy} value={text} onChange={e=>{dirtyRef.current=true;setText(e.target.value);setDirty(true);setAck(false);}} className="mt-2 min-h-64 w-full resize-y rounded-xl border-2 border-teal-200 bg-teal-50/40 p-3 text-base leading-7 focus:border-teal-600 focus:bg-white"/></label><p className="mt-1 text-xs text-slate-500">{text.length}文字 ／ 目安150～250文字。未入力の事実や気持ちを付け加えないでください。</p>
+   <div className="min-w-0"><label className="text-sm font-bold">共有文の下書き<textarea aria-label="保護者への共有文の下書き" rows={10} maxLength={4000} disabled={busy} value={text} onChange={e=>editText(e.target.value)} className="mt-2 min-h-64 w-full resize-y rounded-xl border-2 border-teal-200 bg-teal-50/40 p-3 text-base leading-7 focus:border-teal-600 focus:bg-white"/></label><p className="mt-1 text-xs text-slate-500">{text.length}文字 ／ 送信前に元の記録と照合し、必要に応じて文章を調整してください。</p>
+    <div className="mt-3 flex flex-wrap items-end gap-2">
+      <label className="min-w-0 flex-1 text-sm font-bold">署名（任意）
+        <input type="text" value={signature} maxLength={PARENT_SHARE_SIGNATURE_LIMIT} disabled={busy} onChange={e=>setSignature(e.target.value)}
+          placeholder="例：役職 氏名" className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-3 text-sm font-normal"/>
+      </label>
+      <button type="button" disabled={busy||stale||signedText===text||signedText.length>4000} onClick={()=>editText(signedText)}
+        className="min-h-11 rounded-xl border border-teal-300 px-3 text-sm font-bold text-teal-900 disabled:opacity-40">末尾に署名を追加</button>
+    </div>
     {stale&&<p role="alert" className="mt-3 rounded-xl bg-amber-50 p-3 text-sm font-bold text-amber-950">元の支援記録が更新されています。手直しした文章は残しています。元記録を確認し、掲載候補から再作成してください。</p>}
     <label className="mt-4 flex gap-2 rounded-xl border border-slate-200 p-3 text-sm"><input type="checkbox" checked={ack} disabled={busy||stale} onChange={e=>setAck(e.target.checked)} className="mt-1 h-5 w-5 shrink-0"/>児童・日付・送信先を確認し、他児童の情報や連絡漏れ、記録との食い違いがないことを確認しました。</label>
    </div>

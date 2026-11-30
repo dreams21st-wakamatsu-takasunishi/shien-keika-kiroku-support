@@ -1,16 +1,77 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import type {SupportRecord} from '../types';
+import {EXPRESSION_SCALE_OPTIONS,PREPARATION_SCALE_OPTIONS,RESPONSE_SCALE_OPTIONS,HOMEWORK_ATTITUDE_SCALE_OPTIONS,STUDY_FOCUS_SCALE_OPTIONS,TRANSITION_SCALE_OPTIONS,FATIGUE_RATING_OPTIONS} from '../data/weekdayTemplate';
+import {FATIGUE_SCALE_OPTIONS} from './templateNormalizer';
 import {IMPORT_KEY} from '../learning/recordImport';
-import {buildParentShareProposal,composeParentShare,parentShareSourceKey} from './parentShare';
+import {appendParentShareSignature,buildParentShareProposal,composeParentShare,parentShareSourceKey} from './parentShare';
 const base:SupportRecord={id:'fixture',childId:'child',childName:'架空児童',date:'2026-11-02',templateId:'template-unified',templateName:'試験用',templateType:'平日',attendance:'出席',expressions:['5：笑顔が見られ、明るい表情だった'],snack:'食べた',recorderName:'架空職員',sectionAnswers:{life:{sectionId:'life',sectionTitle:'生活',answers:{preparation:{value:'5：必要な準備に気づき、自分で行えた'},fatigue:{value:'3：中程度'}}},study:{sectionId:'study',sectionTitle:'学習',answers:{module_study_homework:{value:'算数（プリント）',homeworkDetails:{subjects:['算数'],materials:{算数:['プリント']},notes:{}}},module_study_attitude:{value:'5：自力で宿題を済ませられた'}}}},approvalStatus:'未確認',version:1,createdAt:'2026-11-02T00:00:00Z',updatedAt:'2026-11-02T00:00:00Z'};
 const text=(record:SupportRecord)=>{const p=buildParentShareProposal(record);return composeParentShare(p.candidates,new Set(p.candidates.filter(c=>c.selected).map(c=>c.id)));};
-test('local factual draft uses known structured values, not scores, author, child name or fabricated support',()=>{const result=text(base);assert(result.includes('算数の課題に取り組みました'));assert(result.includes('自分で行えました'));assert(result.includes('疲れた様子'));for(const bad of ['5：','3：','架空職員','架空児童','休憩を挟','成長','安心して'])assert(!result.includes(bad),bad);});
+test('local factual draft uses known structured values, not scores, author, child name or fabricated support',()=>{const result=text(base);assert(result.includes('算数の課題に取り組みました'));assert(result.includes('ご自身で進めることができました'));assert(result.includes('疲れた様子'));for(const bad of ['5：','3：','架空職員','架空児童','休憩を挟','成長','安心して'])assert(!result.includes(bad),bad);});
 test('absence and unknown attendance never manufacture an activity or cheerful greeting',()=>{for(const attendance of ['欠席','']){const p=buildParentShareProposal({...base,attendance});assert.equal(p.candidates.length,0);assert(p.warnings.length);assert.equal(text({...base,attendance}),'');}});
 test('free notes, other-child names, family facts and medication are not automatically copied',()=>{const r=structuredClone(base);r.sectionAnswers.life.answers.medication={value:'服薬あり',note:'別児童の名前と家庭の事情'};r.sectionAnswers.special={sectionId:'special',sectionTitle:'特記',answers:{},abcAnalysis:{inputMode:'free',freeText:'別児童の名前と家庭の事情',behavior:'',consequence:'',antecedent:''}};const p=buildParentShareProposal(r);assert(!text(r).includes('別児童'));assert(!text(r).includes('服薬あり'));assert(p.candidates.filter(c=>c.manual).every(c=>!c.selected));assert(p.warnings.some(w=>w.includes('服薬')));});
 test('completion conflicts and safety issues demand review without dropping negative descriptions',()=>{const r=structuredClone(base);r.sectionAnswers.special={sectionId:'special',sectionTitle:'特記',answers:{},detailText:'宿題は未記入の空欄が残った。転倒でケガをした。'};const p=buildParentShareProposal(r);assert(p.warnings.some(w=>w.includes('食い違い')));assert(p.warnings.some(w=>w.includes('体調・安全')));const note=p.candidates.find(c=>c.manual)!;assert(note.text.includes('空欄'));assert(note.text.includes('ケガ'));});
 test('arbitrary custom selections are not converted to asserted facts',()=>{const r=structuredClone(base);r.expressions=['楽しく幸せに過ごした'];r.sectionAnswers={custom:{sectionId:'custom',sectionTitle:'家族',answers:{free:{value:'家庭の機微情報'}}}};assert.equal(text(r),'');});
 test('unfinished homework never generates a contradictory attempted-study sentence from subjects alone',()=>{const r=structuredClone(base);r.sectionAnswers.study.answers.module_study_attitude={value:'1：宿題に取り組むことができなかった'};assert(!text(r).includes('算数の課題に取り組みました'));assert(text(r).includes('取り組むことができませんでした'));});
-test('compose includes only chosen whole candidates and never truncates a trailing negation',()=>{const content='とても長い文章'.repeat(70)+'完了していない。';assert.equal(composeParentShare([{id:'a',label:'要確認',text:content,selected:false,manual:true}],new Set(['a'])),'本日のご様子です。\n'+content);});
+test('compose includes only chosen whole candidates and never truncates a trailing negation',()=>{
+ const content='とても長い文章'.repeat(70)+'完了していない。';
+ const candidate={id:'a',label:'要確認',text:content,selected:false,manual:true};
+ const result=composeParentShare([candidate,{...candidate,id:'b',text:'別の未選択文章'}],new Set(['a']));
+ assert.equal(result.split('\n\n')[1],content);
+ assert.doesNotMatch(result,/別の未選択文章/);
+ assert.equal(composeParentShare([candidate],new Set()),'');
+});
+test('example has greeting, arrival, activity and study paragraphs while retaining qualified observations',()=>{
+ const r=structuredClone(base);r.expressions=[];
+ r.sectionAnswers.life.answers={
+  fatigue:{value:FATIGUE_RATING_OPTIONS[4]},
+  preparation:{value:PREPARATION_SCALE_OPTIONS[3]},
+  response_to_prompt:{value:RESPONSE_SCALE_OPTIONS[1]},
+ };
+ r.sectionAnswers.study.answers={
+  module_study_attitude:{value:STUDY_FOCUS_SCALE_OPTIONS[3]},
+  module_study_homework:{value:'ある',nestedDetails:{schoolHomework:'ある',homeworkOutcome:'すべて終わった'}},
+ };
+ r.sectionAnswers.pc={sectionId:'pc',sectionTitle:'パソコン',answers:{module_pc_transition:{value:TRANSITION_SCALE_OPTIONS[4]}}};
+ const result=text(r);
+ const [greeting,arrival,activity,study,closing]=result.split('\n\n');
+ assert.equal(greeting,'お世話になっております🍀\n本日のご様子をお伝えいたします。');
+ assert.match(arrival,/疲れた様子は見られませんでした。\n来所後の準備/);
+ assert.match(arrival,/お返事の声が小さめだったり、返事までに少し時間がかかったり/);
+ assert.match(activity,/ご自身でタイマーに気づき/);
+ assert.match(study,/時折気がそれることもありましたが、ご自身で課題に戻る/);
+ assert.match(study,/すべて終えることができました/);
+ assert.match(closing,/ご本人のペースを大切に/);
+ assert.doesNotMatch(result,/落ち着いて過ご|集中して取り組む|https?:|架空職員/);
+ for(const [homeworkOutcome,expected] of [['残った','宿題は一部残っています'],['やっていない','宿題には取り組みませんでした']]) {
+  r.sectionAnswers.study.answers.module_study_homework.nestedDetails!.homeworkOutcome=homeworkOutcome;
+  assert.ok(text(r).includes(expected));
+  assert.doesNotMatch(text(r),/すべて終える/);
+ }
+});
+test('all allowed current and older scale options become complete parent-facing sentences',()=>{
+ for(const [key,options] of [
+  ['preparation',PREPARATION_SCALE_OPTIONS],['response_to_prompt',RESPONSE_SCALE_OPTIONS],
+  ['module_study_attitude',HOMEWORK_ATTITUDE_SCALE_OPTIONS],['module_study_attitude',STUDY_FOCUS_SCALE_OPTIONS],
+  ['module_pc_transition',TRANSITION_SCALE_OPTIONS],['fatigue',FATIGUE_RATING_OPTIONS],['fatigue',FATIGUE_SCALE_OPTIONS],
+ ] as const) for(const value of options) {
+  const r=structuredClone(base);r.expressions=[];r.sectionAnswers={fixture:{sectionId:'fixture',sectionTitle:'試験',answers:{[key]:{value}}}};
+  const p=buildParentShareProposal(r);
+  assert.equal(p.candidates.length,1,value);
+  assert.match(p.candidates[0].text,/ました。|でした。$/,value);
+ }
+ for(const value of EXPRESSION_SCALE_OPTIONS) {
+  const r={...base,expressions:[value],sectionAnswers:{}};
+  assert.equal(buildParentShareProposal(r).candidates.length,1,value);
+ }
+});
+test('optional signature preserves the draft, does not duplicate, and does not sign an empty message',()=>{
+ const body='手直しした下書き。';
+ const signed=appendParentShareSignature(body,' 教室長 架空職員 ');
+ assert.equal(signed,body+'\n\n教室長 架空職員');
+ assert.equal(appendParentShareSignature(signed,'教室長 架空職員'),signed);
+ assert.equal(appendParentShareSignature('', '教室長 架空職員'),'');
+ assert.equal(appendParentShareSignature(body, '教室長\n別行'),body);
+});
 test('record content changes invalidate the source identity without editing input',()=>{assert.notEqual(parentShareSourceKey(base),parentShareSourceKey({...base,updatedAt:'2026-11-02T01:00:00Z'}));const copy=structuredClone(base);copy.sectionAnswers.life.answers.preparation.value='別の内容';assert.notEqual(parentShareSourceKey(base),parentShareSourceKey(copy));});
 
 
@@ -22,6 +83,7 @@ test('lesson details remain opt-in and preserve partial outcomes, accuracy and t
  assert(detail.some(c=>c.text.includes('ホームポジション')&&c.text.includes('96％')));
  assert(detail.some(c=>c.text.includes('文章の練習')&&c.text.includes('途中で終了')&&c.text.includes('17文字')));
  assert(detail.every(c=>!c.selected));assert(!text(r).includes('96％'));assert(!text(r).includes('17文字'));
+ assert.match(text(r),/パソコン学習では、タイピング練習と文章入力練習に取り組まれました/);
  const events=JSON.parse(r.sectionAnswers.pc.answers.module_pc_content.nestedDetails![IMPORT_KEY] as string);
  events.events[0].childId='other-child';events.events[1].date='2026-11-01';events.events[1].at='2026-11-01T07:00:00Z';
  r.sectionAnswers.pc.answers.module_pc_content.nestedDetails![IMPORT_KEY]=JSON.stringify(events);
