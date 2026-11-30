@@ -34,8 +34,8 @@ test('example has greeting, arrival, activity and study paragraphs while retaini
  r.sectionAnswers.pc={sectionId:'pc',sectionTitle:'パソコン',answers:{module_pc_transition:{value:TRANSITION_SCALE_OPTIONS[4]}}};
  const result=text(r);
  const [greeting,arrival,activity,study,closing]=result.split('\n\n');
- assert.equal(greeting,'お世話になっております🍀\n本日のご様子をお伝えいたします。');
- assert.match(arrival,/疲れた様子は見られませんでした。\n来所後の準備/);
+ assert.equal(greeting,'お世話になっております🍀\n本日のご様子について、ご共有させていただきます。');
+ assert.match(arrival,/疲れた様子は見られませんでした。来所後の準備/);
  assert.match(arrival,/お返事の声が小さめだったり、返事までに少し時間がかかったり/);
  assert.match(activity,/ご自身でタイマーに気づき/);
  assert.match(study,/時折気がそれることもありましたが、ご自身で課題に戻る/);
@@ -45,8 +45,48 @@ test('example has greeting, arrival, activity and study paragraphs while retaini
  for(const [homeworkOutcome,expected] of [['残った','宿題は一部残っています'],['やっていない','宿題には取り組みませんでした']]) {
   r.sectionAnswers.study.answers.module_study_homework.nestedDetails!.homeworkOutcome=homeworkOutcome;
   assert.ok(text(r).includes(expected));
-  assert.doesNotMatch(text(r),/すべて終える/);
+  assert.doesNotMatch(text(r),/すべて終える|◎/);
  }
+});
+test('refined LINE example connects related observations and keeps an ordinary reply available',()=>{
+ const r=structuredClone(base);r.expressions=[];
+ r.sectionAnswers.life.answers={
+  fatigue:{value:FATIGUE_RATING_OPTIONS[3]},
+  preparation:{value:PREPARATION_SCALE_OPTIONS[2]},
+  response_to_prompt:{value:RESPONSE_SCALE_OPTIONS[2]},
+ };
+ r.sectionAnswers.study.answers={
+  module_study_attitude:{value:STUDY_FOCUS_SCALE_OPTIONS[1]},
+  module_study_homework:{value:'ある',nestedDetails:{schoolHomework:'ある',homeworkOutcome:'すべて終わった'}},
+ };
+ r.sectionAnswers.pc={sectionId:'pc',sectionTitle:'活動',answers:{module_pc_transition:{value:TRANSITION_SCALE_OPTIONS[1]}}};
+ const proposal=buildParentShareProposal(r), selected=new Set(proposal.candidates.filter(c=>c.selected).map(c=>c.id));
+ const result=composeParentShare(proposal.candidates,selected);
+ const [,arrival,activity,study,closing]=result.split('\n\n');
+ assert.equal(arrival,'本日は少し疲れたご様子が見られましたが、来所後の準備は、指導員のお声掛けを受けながら進めることができておりました。');
+ assert.match(activity,/時間を要しましたが、繰り返しのお声掛け/);
+ assert.equal(study,'学習時間には、何度かお声掛けをする中で、短い時間ながらも集中して取り組むことができ、学校の宿題もすべて終えることができました◎');
+ assert.match(closing,/無理なく活動に取り組めるよう見守ってまいります🍀/);
+ assert.doesNotMatch(result,/返事|取り組み始めるまで|\*\*|教室長/);
+ const reply=proposal.candidates.find(c=>c.connection?.fact==='ordinaryReply')!;
+ assert.equal(reply.selected,false);
+ selected.add(reply.id);
+ assert.match(composeParentShare(proposal.candidates,selected),/お返事するご様子も見られました/);
+ selected.delete('life:preparation');
+ assert.match(composeParentShare(proposal.candidates,selected),/少し疲れたご様子が見られました。/);
+ assert.doesNotMatch(composeParentShare(proposal.candidates,selected),/来所後の準備/);
+ selected.delete('study:module_study_homework');
+ assert.doesNotMatch(composeParentShare(proposal.candidates,selected),/◎|学校の宿題/);
+ r.sectionAnswers.life.answers.response_to_prompt.value=RESPONSE_SCALE_OPTIONS[1];
+ assert.match(text(r),/返事までに少し時間がかかったり/);
+ r.sectionAnswers.life.answers.response_to_prompt.value=RESPONSE_SCALE_OPTIONS[2];
+ delete r.sectionAnswers.life.answers.preparation;
+ assert.match(text(r),/お返事するご様子/);
+ const {module_study_homework}=r.sectionAnswers.study.answers;
+ delete r.sectionAnswers.study.answers.module_study_homework;
+ r.sectionAnswers.other={sectionId:'other',sectionTitle:'別の時間の学習',answers:{module_study_homework}};
+ assert.match(text(r),/取り組むことができました。学校の宿題はすべて終える/);
+ assert.doesNotMatch(text(r),/取り組むことができ、学校の宿題も/);
 });
 test('all allowed current and older scale options become complete parent-facing sentences',()=>{
  for(const [key,options] of [
@@ -69,6 +109,9 @@ test('optional signature preserves the draft, does not duplicate, and does not s
  const signed=appendParentShareSignature(body,' 教室長 架空職員 ');
  assert.equal(signed,body+'\n\n教室長 架空職員');
  assert.equal(appendParentShareSignature(signed,'教室長 架空職員'),signed);
+ assert.equal(appendParentShareSignature(body,'教室長：架空職員'),signed);
+ const old=body+'\n\n教室長：架空職員';
+ assert.equal(appendParentShareSignature(old,'教室長 架空職員'),old);
  assert.equal(appendParentShareSignature('', '教室長 架空職員'),'');
  assert.equal(appendParentShareSignature(body, '教室長\n別行'),body);
 });
