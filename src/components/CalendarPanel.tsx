@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarDays, ChevronLeft, ChevronRight, Filter, MapPin, Plus, Search, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarDays, ChevronLeft, ChevronRight, ClipboardPaste, Clock3, Filter, LockKeyhole, MapPin, Plus, Search, Trash2, X } from 'lucide-react';
 import { getLocalDateString } from '../utils/weekdays';
+import { calendarWeekRows } from '../utils/calendarWeekLayout';
+import { CalendarImportDialog } from './CalendarImportDialog';
 import type {
   CalendarEvent,
   CalendarEventType,
@@ -15,7 +17,11 @@ const EVENT_TYPES: CalendarEventType[] = [
 ];
 const BUSINESS_EVENT_TYPES = new Set<CalendarEventType>(EVENT_TYPES);
 const COLORS = ['#0f766e', '#0891b2', '#2563eb', '#4f46e5', '#7c3aed', '#c026d3', '#db2777', '#e11d48', '#dc2626', '#ea580c', '#ca8a04', '#65a30d', '#059669', '#475569'];
-type CalendarView = 'month' | 'week' | 'day' | 'agenda';
+type CalendarView = 'month' | 'week' | 'day';
+
+const calendarDayFormatter = new Intl.DateTimeFormat('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' });
+const formatCalendarDay = (date: string) => calendarDayFormatter.format(new Date(`${date}T12:00:00`));
+const toolbarButton = 'inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-bold text-slate-700 hover:bg-slate-50';
 
 interface CalendarPanelProps {
   events: CalendarEvent[];
@@ -25,6 +31,7 @@ interface CalendarPanelProps {
   onDateChange: (date: string) => void;
   canEdit: boolean;
   onSave: (event: CalendarEvent) => Promise<void> | void;
+  onImport: (events: CalendarEvent[]) => Promise<number>;
   onDelete: (eventId: string) => Promise<void> | void;
 }
 
@@ -36,17 +43,22 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
   onDateChange,
   canEdit,
   onSave,
+  onImport,
   onDelete,
 }) => {
-  const [view, setView] = useState<CalendarView>(() => window.matchMedia('(max-width: 767px)').matches ? 'agenda' : 'month');
+  const [view, setView] = useState<CalendarView>(() => window.matchMedia('(max-width: 767px)').matches ? 'day' : 'month');
+  const [importOpen, setImportOpen] = useState(false);
+  const [importNotice, setImportNotice] = useState('');
   const [editing, setEditing] = useState<CalendarEvent | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [staffFilterOpen, setStaffFilterOpen] = useState(false);
   const [staffFilterIds, setStaffFilterIds] = useState<string[]>([]);
+  const importButton = useRef<HTMLButtonElement>(null);
+  const today = getLocalDateString();
   useEffect(() => {
     const media = window.matchMedia('(max-width: 767px)');
-    const handleChange = (event: MediaQueryListEvent) => setView(event.matches ? 'agenda' : 'month');
+    const handleChange = (event: MediaQueryListEvent) => setView(event.matches ? 'day' : 'month');
     media.addEventListener('change', handleChange);
     return () => media.removeEventListener('change', handleChange);
   }, []);
@@ -57,7 +69,12 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
     .filter((event) => eventOccursInRange(event, visibleDates[0], visibleDates.at(-1) || visibleDates[0]))
     .sort((left, right) => `${left.date}${left.startTime || ''}`.localeCompare(`${right.date}${right.startTime || ''}`)),
   [events, staffFilterIds, visibleDates]);
+  const selectedDayEvents = useMemo(() => eventsForDay(visibleEvents, selectedDate), [visibleEvents, selectedDate]);
+  const periodLabel = view === 'month'
+    ? `${selectedDate.slice(0, 4)}年${Number(selectedDate.slice(5, 7))}月`
+    : view === 'week' ? `${formatCalendarDay(visibleDates[0])}〜${formatCalendarDay(visibleDates[6])}` : formatCalendarDay(selectedDate);
   const openEvent = (event: CalendarEvent) => {
+    setError('');
     setEditing(event);
   };
 
@@ -118,40 +135,60 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
   };
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-      <header className="border-b border-slate-200 bg-slate-50 p-4">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+    <section aria-label="業務カレンダー" className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <header className="space-y-3 border-b border-slate-200 px-3 py-3 sm:px-5 sm:py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="flex items-center gap-2 text-base font-black text-slate-900"><CalendarDays className="h-5 w-5 text-teal-700" />業務カレンダー</h3>
-            <p className="mt-1 text-xs text-slate-600">会議・外出・研修・面談・行事など、業務上の予定を確認します。勤務予定は出勤予定画面で管理します。</p>
+            <h3 className="flex items-center gap-2 text-lg font-black text-slate-900"><CalendarDays aria-hidden="true" className="h-5 w-5 text-teal-700" />業務カレンダー</h3>
+            <p className="mt-0.5 text-xs text-slate-600">会議・外出・学校行事など、事業所の予定を確認</p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {([['month', '月'], ['week', '週'], ['day', '日'], ['agenda', '今日']] as const).map(([value, label]) => (
-              <button key={value} type="button" onClick={() => setView(value)} className={`min-h-10 rounded-lg border px-3 text-xs font-black ${view === value ? 'border-teal-600 bg-teal-600 text-white' : 'border-slate-300 bg-white text-slate-700'}`}>{label}</button>
-            ))}
-            {canEdit && <button type="button" onClick={openNew} className="flex min-h-10 items-center gap-1 rounded-lg bg-slate-900 px-3 text-xs font-black text-white"><Plus className="h-4 w-4" />予定追加</button>}
-          </div>
+          {canEdit && <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={openNew} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-teal-700 px-3 text-sm font-bold text-white hover:bg-teal-800"><Plus aria-hidden="true" className="h-4 w-4" />予定追加</button>
+            <button ref={importButton} type="button" onClick={() => { setImportNotice(''); setImportOpen(true); }} className={toolbarButton}><ClipboardPaste aria-hidden="true" className="h-4 w-4" />一括登録</button>
+          </div>}
         </div>
-        <div className="mt-3 rounded-xl border border-slate-200 bg-white p-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button type="button" aria-label="前の期間" onClick={() => onDateChange(shiftCalendarPeriod(selectedDate, view, -1))} className={`${toolbarButton} !w-10 !px-0`}><ChevronLeft aria-hidden="true" className="h-4 w-4" /></button>
+            <span className="px-1 text-sm font-black tabular-nums text-slate-900 sm:text-base">{periodLabel}</span>
+            <button type="button" aria-label="次の期間" onClick={() => onDateChange(shiftCalendarPeriod(selectedDate, view, 1))} className={`${toolbarButton} !w-10 !px-0`}><ChevronRight aria-hidden="true" className="h-4 w-4" /></button>
+            <button type="button" onClick={() => onDateChange(getLocalDateString())} className={toolbarButton}>今日</button>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => setStaffFilterOpen((open) => !open)} aria-expanded={staffFilterOpen} className={`flex min-h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-black ${staffFilterIds.length ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-300 bg-white text-slate-700'}`}><Filter className="h-4 w-4" />参加職員で絞り込み{staffFilterIds.length ? `（${staffFilterIds.length}名）` : ''}</button>
-            {staffFilterIds.length > 0 && <button type="button" onClick={() => setStaffFilterIds([])} className="min-h-9 rounded-lg px-3 text-xs font-black text-indigo-700">全職員の予定へ戻す</button>}
-            <p className="text-[10px] font-bold text-slate-500">選択した職員が参加予定に登録されている予定だけを表示します。</p>
+            <input type="date" aria-label="表示する日付" value={selectedDate} onChange={(event) => { if (event.target.value) onDateChange(event.target.value); }} className="min-h-10 max-w-full rounded-lg border border-slate-300 bg-white px-2 text-sm font-bold text-slate-800" />
+            <div role="group" aria-label="表示形式" className="inline-flex gap-0.5 rounded-lg bg-slate-200/80 p-0.5">
+              {([['month', '月'], ['week', '週'], ['day', '日']] as const).map(([value, label]) => (
+                <button key={value} type="button" aria-pressed={view === value} onClick={() => setView(value)} className={`min-h-9 min-w-9 rounded-md px-3 text-sm font-bold ${view === value ? 'bg-white text-teal-900 shadow-sm' : 'text-slate-700 hover:bg-white/65'}`}>{label}</button>
+              ))}
+            </div>
           </div>
-          {staffFilterOpen && <div className="mt-2"><CheckGrid title="表示する職員" values={staffFilterIds} options={recorderProfiles.filter((profile) => profile.active).map((profile) => ({ id: profile.id, label: profile.displayName }))} onChange={setStaffFilterIds} /></div>}
         </div>
-        <div className="mx-auto mt-3 flex max-w-md items-center justify-center gap-1.5 rounded-xl bg-white p-1.5 shadow-sm">
-          <button type="button" aria-label="前の期間" onClick={() => onDateChange(shiftCalendarPeriod(selectedDate, view, -1))} className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-300 bg-white"><ChevronLeft className="h-4 w-4" /></button>
-          <input type="date" value={selectedDate} onChange={(event) => onDateChange(event.target.value)} className={`min-h-10 min-w-0 flex-1 rounded-lg border px-2 text-center text-xs font-black sm:max-w-44 ${selectedDate === getLocalDateString() ? 'border-amber-400 bg-amber-50 text-amber-950' : 'border-teal-300 bg-teal-50 text-teal-950'}`} />
-          <button type="button" aria-label="次の期間" onClick={() => onDateChange(shiftCalendarPeriod(selectedDate, view, 1))} className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-300 bg-white"><ChevronRight className="h-4 w-4" /></button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setStaffFilterOpen((open) => !open)} aria-expanded={staffFilterOpen} className={`${toolbarButton} !min-h-8 !text-xs ${staffFilterIds.length ? '!border-teal-300 !bg-teal-50 !text-teal-900' : ''}`}><Filter aria-hidden="true" className="h-3.5 w-3.5" />参加職員で絞り込み{staffFilterIds.length ? `（${staffFilterIds.length}名）` : ''}</button>
+          {staffFilterIds.length > 0 && <button type="button" onClick={() => setStaffFilterIds([])} className="min-h-8 rounded-lg px-2 text-xs font-bold text-teal-800 underline">絞り込みを解除</button>}
         </div>
+        {staffFilterOpen && <div className="rounded-xl border border-slate-200 bg-slate-50 p-3"><CheckGrid title="表示する職員" values={staffFilterIds} options={recorderProfiles.filter((profile) => profile.active).map((profile) => ({ id: profile.id, label: profile.displayName }))} onChange={setStaffFilterIds} /></div>}
       </header>
 
+      {importNotice && <p role="status" className="mx-4 mt-3 rounded-lg bg-teal-50 p-2 text-sm font-bold text-teal-900">{importNotice}</p>}
       {view === 'month' ? (
-        <MonthGrid dates={visibleDates} events={visibleEvents} selectedDate={selectedDate} today={getLocalDateString()} onSelectDate={onDateChange} onOpen={openEvent} />
+        <div className="grid min-w-0 lg:grid-cols-[minmax(0,1fr)_minmax(15rem,26%)]">
+          <MonthGrid dates={visibleDates} events={visibleEvents} selectedDate={selectedDate} today={today} onSelectDate={onDateChange} onOpenDay={(date) => { onDateChange(date); setView('day'); }} onOpen={openEvent} />
+          <aside aria-label="選択日の予定" className="min-w-0 border-t border-slate-200 bg-slate-50/65 p-3 sm:p-4 lg:max-h-[36rem] lg:overflow-y-auto lg:overscroll-contain lg:border-t-0 lg:border-l">
+            <p className="mb-1 text-xs font-bold text-teal-800">選択日の予定</p>
+            <DayAgenda date={selectedDate} events={selectedDayEvents} today={today} onOpen={openEvent} />
+          </aside>
+        </div>
       ) : (
-        <AgendaList dates={visibleDates} events={visibleEvents} onOpen={openEvent} />
+        <div className="space-y-5 bg-slate-50/65 p-3 sm:p-4">{visibleDates.map((date) => <div key={date}><DayAgenda date={date} events={eventsForDay(visibleEvents, date)} today={today} onOpen={openEvent} /></div>)}</div>
       )}
+      {canEdit && importOpen && <CalendarImportDialog events={events} onClose={() => {
+        setImportOpen(false);
+        importButton.current?.focus({ preventScroll: true });
+      }} onImport={onImport} onImported={(count, date) => {
+        setImportNotice(`${count}件を一括登録しました。`);
+        onDateChange(date);
+      }} />}
 
       {editing && (
         <EventDialog
@@ -172,33 +209,40 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
   );
 };
 
-function MonthGrid({ dates, events, selectedDate, today, onSelectDate, onOpen }: {
+function MonthGrid({ dates, events, selectedDate, today, onSelectDate, onOpenDay, onOpen }: {
   dates: string[];
   events: CalendarEvent[];
   selectedDate: string;
   today: string;
   onSelectDate: (date: string) => void;
+  onOpenDay: (date: string) => void;
   onOpen: (event: CalendarEvent) => void;
 }) {
   const weeks = Array.from({ length: Math.ceil(dates.length / 7) }, (_, index) => dates.slice(index * 7, index * 7 + 7));
   const selectedMonth = selectedDate.slice(0, 7);
-  return <div className="overflow-x-auto"><div className="min-w-[700px]">
-    <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-100">{['日', '月', '火', '水', '木', '金', '土'].map((day, index) => <div key={day} className={`p-2 text-center text-xs font-black ${index === 0 ? 'text-rose-700' : index === 6 ? 'text-sky-700' : 'text-slate-600'}`}>{day}</div>)}</div>
+  return <div className="min-w-0">
+    <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50">{['日', '月', '火', '水', '木', '金', '土'].map((day, index) => <div key={day} className={`p-2 text-center text-xs font-bold ${index === 0 ? 'text-rose-700' : index === 6 ? 'text-sky-700' : 'text-slate-600'}`}>{day}</div>)}</div>
     {weeks.map((week) => {
       const weekStart = week[0];
       const weekEnd = week.at(-1) || weekStart;
-      const weekEvents = events.filter((event) => eventOccursInRange(event, weekStart, weekEnd)).slice(0, 3);
-      return <div key={weekStart} className="grid grid-cols-7">{week.map((date) => {
-        const dayEvents = events.filter((event) => eventOccursOn(event, date));
+      const rows = calendarWeekRows(week, events.filter((event) => eventOccursInRange(event, weekStart, weekEnd)), eventOccursOn);
+      return <div key={weekStart} className="grid grid-cols-7">{week.map((date, dayIndex) => {
+        const dayCount = rows.filter((row) => row[dayIndex]).length;
+        const hiddenCount = rows.slice(3).filter((row) => row[dayIndex]).length;
         const selected = date === selectedDate;
         const isToday = date === today;
         const weekday = new Date(`${date}T12:00:00`).getDay();
         const holiday = isJapaneseHoliday(date);
         const outsideMonth = date.slice(0, 7) !== selectedMonth;
-        return <div key={date} className={`min-h-28 border-b border-r px-1.5 pb-1.5 pt-1 ${selected ? 'border-teal-200 bg-teal-50' : isToday ? 'border-amber-300 bg-amber-50' : outsideMonth ? 'border-slate-100 bg-slate-50/70' : 'border-slate-100 bg-white'}`}>
-          <button type="button" onClick={() => onSelectDate(date)} className={`mb-1 flex h-7 min-w-7 items-center justify-center rounded-full px-1 text-xs font-black ${selected ? 'bg-teal-600 text-white' : isToday ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-200' : holiday || weekday === 0 ? 'text-rose-700' : weekday === 6 ? 'text-sky-700' : outsideMonth ? 'text-slate-300' : 'text-slate-700'}`}>{Number(date.slice(-2))}{isToday && <span className="ml-1 text-[7px]">本日</span>}</button>
-          <div className="space-y-1">{weekEvents.map((event) => {
-            if (!eventOccursOn(event, date)) return <span key={event.id} className="block h-[22px]" />;
+        return <div key={date} className={`min-w-0 border-r border-b border-slate-200 px-1 py-1 md:min-h-[5.5rem] md:px-1.5 ${selected ? 'bg-teal-50 ring-1 ring-inset ring-teal-300' : isToday ? 'bg-amber-50' : outsideMonth ? 'bg-slate-50/75' : 'bg-white'}`}>
+          <button type="button" aria-label={`${date}を選択${dayCount ? `（${dayCount}件）` : ''}`} aria-current={isToday ? 'date' : undefined} aria-pressed={selected} onClick={() => onSelectDate(date)} className="flex h-12 w-full flex-col items-center justify-center gap-0.5 rounded-lg hover:bg-teal-100/60 md:mb-1 md:h-7 md:w-auto md:flex-row md:px-0.5">
+            <span className={`flex h-6 min-w-6 items-center justify-center rounded-full px-0.5 text-sm font-bold tabular-nums ${isToday ? 'bg-amber-300 text-slate-950' : selected ? 'bg-teal-700 text-white' : holiday || weekday === 0 ? 'text-rose-700' : weekday === 6 ? 'text-sky-700' : outsideMonth ? 'text-slate-500' : 'text-slate-800'}`}>{Number(date.slice(-2))}</span>
+            {isToday && <span className="hidden rounded bg-amber-100 px-1 text-[10px] font-bold text-amber-950 md:inline">今日</span>}
+            <span aria-hidden="true" className="min-h-3 text-[10px] leading-3 font-bold tabular-nums text-teal-800 md:hidden">{dayCount ? `${dayCount}件` : ''}</span>
+          </button>
+          <div className="hidden space-y-1 md:block">{rows.slice(0, 3).map((row, rowIndex) => {
+            const event = row[dayIndex];
+            if (!event) return <span aria-hidden="true" key={`empty-${rowIndex}`} className="block h-[22px]" />;
             const segment = eventSegment(event, date, weekStart, weekEnd);
             const segmentWidth = segment.starts && segment.ends
               ? 'w-full'
@@ -207,20 +251,43 @@ function MonthGrid({ dates, events, selectedDate, today, onSelectDate, onOpen }:
                 : segment.ends
                   ? '-ml-1.5 w-[calc(100%+0.375rem)]'
                   : '-ml-1.5 w-[calc(100%+0.75rem)]';
-            return <button key={event.id} type="button" onClick={() => onOpen(event)} title={event.title} className={`relative z-[1] block h-[22px] truncate px-1.5 text-left text-[9px] font-bold leading-[22px] text-white ${segmentWidth} ${segment.starts ? 'rounded-l' : 'rounded-l-none'} ${segment.ends ? 'rounded-r' : 'rounded-r-none'}`} style={{ backgroundColor: event.color }}>{segment.showLabel ? `${event.allDay ? '' : `${event.startTime || ''} `}${event.title}` : '\u00a0'}</button>;
-          })}{dayEvents.length > weekEvents.filter((event) => eventOccursOn(event, date)).length && <p className="text-[9px] font-bold text-slate-500">ほか{dayEvents.length - weekEvents.filter((event) => eventOccursOn(event, date)).length}件</p>}</div>
+            return <button key={event.id} type="button" onClick={() => onOpen(event)} title={event.title} aria-label={!segment.showLabel ? event.title : undefined} className={`relative z-[1] block h-[22px] truncate border-y border-solid px-1.5 text-left text-[11px] leading-5 font-bold text-slate-900 hover:brightness-95 ${segmentWidth} ${segment.starts ? 'rounded-l border-l-[3px]' : 'rounded-l-none'} ${segment.ends ? 'rounded-r border-r' : 'rounded-r-none'}`} style={{ maxWidth: 'none', backgroundColor: `color-mix(in srgb, ${event.color} 15%, white)`, borderColor: `color-mix(in srgb, ${event.color} 38%, white)`, ...(segment.starts ? { borderLeftColor: event.color } : {}) }}>{segment.showLabel ? `${event.allDay ? '' : `${event.startTime || ''} `}${event.title}` : '\u00a0'}</button>;
+          })}{hiddenCount > 0 && <button type="button" aria-label={`${date}の予定をすべて表示（ほか${hiddenCount}件）`} onClick={() => onOpenDay(date)} className="min-h-7 w-full rounded bg-teal-50 px-1 text-left text-[11px] font-bold text-teal-900 hover:bg-teal-100">ほか{hiddenCount}件を見る</button>}</div>
         </div>;
       })}</div>;
     })}
-  </div></div>;
+  </div>;
 }
 
-function AgendaList({ dates, events, onOpen }: { dates: string[]; events: CalendarEvent[]; onOpen: (event: CalendarEvent) => void }) {
-  return <div className="space-y-4 p-3 sm:p-4">{dates.map((date) => {
-    const dayEvents = events.filter((event) => eventOccursOn(event, date));
-    const weekday = new Date(`${date}T12:00:00`).getDay();
-    return <section key={date}><h4 className={`mb-2 text-xs font-black ${isJapaneseHoliday(date) || weekday === 0 ? 'text-rose-700' : weekday === 6 ? 'text-sky-700' : 'text-slate-600'}`}>{new Date(`${date}T00:00:00`).toLocaleDateString('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' })}</h4>{dayEvents.length === 0 ? <p className="rounded-xl bg-slate-50 p-4 text-center text-xs text-slate-400">予定なし</p> : <div className="space-y-2">{dayEvents.map((event) => <button key={event.id} type="button" onClick={() => onOpen(event)} className="flex w-full items-start gap-3 rounded-xl border border-slate-200 bg-white p-3 text-left"><span className="mt-1 h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: event.color }} /><span className="w-16 shrink-0 text-xs font-black text-slate-600">{event.allDay ? '終日' : event.startTime || '時刻未定'}</span><span className="min-w-0 flex-1"><strong className="block text-sm text-slate-900">{event.title}</strong><span className="mt-1 flex flex-wrap gap-2 text-[10px] text-slate-500">{event.location && <span className="flex items-center gap-1"><MapPin className="h-3 w-3" />{event.location}</span>}<span>{event.eventType}</span></span></span></button>)}</div>}</section>;
-  })}</div>;
+function eventsForDay(events: CalendarEvent[], date: string) {
+  return events.filter((event) => eventOccursOn(event, date)).sort((a, b) => Number(b.allDay) - Number(a.allDay) || (a.startTime || '').localeCompare(b.startTime || ''));
+}
+
+function DayAgenda({ date, events, today, onOpen }: { date: string; events: CalendarEvent[]; today: string; onOpen: (event: CalendarEvent) => void }) {
+  const weekday = new Date(`${date}T12:00:00`).getDay();
+  return <section className="min-w-0">
+    <div className="mb-2 flex flex-wrap items-center gap-2">
+      <h4 className={`text-base font-black ${isJapaneseHoliday(date) || weekday === 0 ? 'text-rose-700' : weekday === 6 ? 'text-sky-700' : 'text-slate-900'}`}>{formatCalendarDay(date)}</h4>
+      {date === today && <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-950">今日</span>}
+      <span className="ml-auto shrink-0 rounded-md bg-slate-200/70 px-2 py-0.5 text-xs font-bold text-slate-700">{events.length}件</span>
+    </div>
+    {events.length === 0 ? <p className="flex items-center gap-2 rounded-xl border border-dashed border-slate-300 bg-white px-3 py-4 text-sm text-slate-600"><CalendarDays aria-hidden="true" className="h-4 w-4 text-slate-500" />表示する予定はありません</p> : <ul className="space-y-2">
+      {events.map((event) => <li key={event.id}>
+        <button type="button" onClick={() => onOpen(event)} className="block w-full min-w-0 rounded-xl border border-slate-200 border-l-[3px] bg-white px-3 py-2.5 text-left hover:bg-teal-50/60 focus-visible:outline-2 focus-visible:outline-teal-700" style={{ borderLeftColor: event.color }}>
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+            <span className="inline-flex items-center gap-1 font-bold tabular-nums text-slate-800">{!event.allDay && <Clock3 aria-hidden="true" className="h-3.5 w-3.5 text-slate-600" />}{event.allDay ? '終日' : [event.startTime || '時刻未定', event.endTime].filter(Boolean).join('〜')}</span>
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-slate-700">{event.eventType}</span>
+            {event.visibility !== '全体' && <span className="inline-flex items-center gap-1 text-slate-600"><LockKeyhole aria-hidden="true" className="h-3 w-3" />{event.visibility}</span>}
+          </span>
+          <strong className="mt-1 block text-sm leading-snug font-bold break-words text-slate-900">{event.title}</strong>
+          {(event.location || (event.recurrence === 'なし' && event.endDate && event.endDate > event.date)) && <span className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs leading-snug text-slate-600">
+            {event.location && <span className="inline-flex min-w-0 items-center gap-1 break-all"><MapPin aria-hidden="true" className="h-3 w-3 shrink-0" />{event.location}</span>}
+            {event.recurrence === 'なし' && event.endDate && event.endDate > event.date && <span>{formatCalendarDay(event.date)}〜{formatCalendarDay(event.endDate)}</span>}
+          </span>}
+        </button>
+      </li>)}
+    </ul>}
+  </section>;
 }
 
 function EventDialog({ event, onChange, recorderProfiles, childrenList, saving, error, canEdit, canDelete, onClose, onSave, onDelete }: {
@@ -237,8 +304,8 @@ function EventDialog({ event, onChange, recorderProfiles, childrenList, saving, 
   onDelete: () => void;
 }) {
   const update = <K extends keyof CalendarEvent>(key: K, value: CalendarEvent[K]) => onChange({ ...event, [key]: value });
-  return <div className="fixed inset-0 z-[120] flex items-end justify-center bg-slate-950/55 p-0 sm:items-center sm:p-4"><div role="dialog" aria-modal="true" aria-label="カレンダー予定" className="max-h-[94vh] w-full max-w-3xl overflow-y-auto rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
-    <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3"><div><p className="text-xs font-bold text-teal-700">カレンダー</p><h3 className="font-black text-slate-900">予定の詳細</h3></div><button type="button" onClick={onClose} className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100"><X className="h-5 w-5" /></button></header>
+  return <div className="fixed inset-0 z-[120] flex items-end justify-center bg-slate-950/55 p-0 sm:items-center sm:p-4"><div role="dialog" aria-modal="true" aria-label="カレンダー予定" className="max-h-[94dvh] w-full max-w-3xl overflow-y-auto overscroll-contain rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
+    <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3"><div><p className="text-xs font-bold text-teal-700">業務カレンダー</p><h3 className="text-lg font-black text-slate-900">{canDelete || !canEdit ? '予定の詳細' : '予定を追加'}</h3></div><button type="button" aria-label="予定画面を閉じる" disabled={saving} onClick={onClose} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"><X aria-hidden="true" className="h-5 w-5" /></button></header>
     <fieldset disabled={!canEdit || saving} className="space-y-4 p-4 sm:p-6">
       <label className="block text-sm font-bold text-slate-700">予定名<input value={event.title} onChange={(e) => update('title', e.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-3" /></label>
       <div className="grid gap-3 sm:grid-cols-3"><label className="text-sm font-bold text-slate-700">種類<select value={event.eventType} onChange={(e) => { const eventType = e.target.value as CalendarEventType; onChange(eventType === '職員休み' ? { ...event, eventType, title: event.title.trim() ? event.title : '職員休み', allDay: true, startTime: undefined, endTime: undefined, color: '#e11d48', childIds: [] } : { ...event, eventType }); }} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3">{EVENT_TYPES.map((type) => <option key={type}>{type}</option>)}</select></label><label className="text-sm font-bold text-slate-700">開始日<input type="date" value={event.date} onChange={(e) => update('date', e.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-3" /></label><label className="text-sm font-bold text-slate-700">終了日（任意）<input type="date" min={event.date} value={event.endDate || ''} onChange={(e) => update('endDate', e.target.value || undefined)} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-3" /></label></div>
@@ -266,7 +333,7 @@ function CheckGrid({ title, values, options, onChange }: { title: string; values
 
 function datesForView(view: CalendarView, selectedDate: string) {
   const selected = new Date(`${selectedDate}T00:00:00`);
-  if (view === 'day' || view === 'agenda') return [selectedDate];
+  if (view === 'day') return [selectedDate];
   const start = new Date(selected);
   if (view === 'week') start.setDate(start.getDate() - start.getDay());
   else {

@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase';
 import { recordSavePayload } from './recordSaveWorkflow';
 import { assertDraftMergeSynced } from '../utils/recordEntry';
+import { CALENDAR_IMPORT_LIMIT, calendarImportKey } from '../utils/calendarImport';
 import {
   Announcement,
   AnnouncementConfirmation,
@@ -1072,8 +1073,8 @@ export async function deleteStaffScheduleItem(
   if (error) throw error;
 }
 
-export async function saveCalendarEvent(organizationId: string, event: CalendarEvent) {
-  const { error } = await assertSupabase().from('calendar_events').upsert({
+function calendarEventPayload(organizationId: string, event: CalendarEvent) {
+  return {
     organization_id: organizationId,
     id: event.id,
     title: event.title.trim(),
@@ -1091,8 +1092,50 @@ export async function saveCalendarEvent(organizationId: string, event: CalendarE
     visibility: event.visibility,
     color: event.color,
     recurrence: event.recurrence,
-  }, { onConflict: 'organization_id,id' });
+  };
+}
+
+export async function saveCalendarEvent(organizationId: string, event: CalendarEvent) {
+  const { error } = await assertSupabase().from('calendar_events')
+    .upsert(calendarEventPayload(organizationId, event), { onConflict: 'organization_id,id' });
   if (error) throw error;
+}
+
+export async function insertCalendarImport(organizationId: string, events: CalendarEvent[]) {
+  if (!events.length) return [];
+  if (events.length > CALENDAR_IMPORT_LIMIT) throw new Error('一括登録は100件までです。');
+  const client = assertSupabase();
+  const dates = [...new Set(events.map((event) => event.date))];
+  const candidates = await client.from('calendar_events')
+    .select('id,title,event_date,end_date,all_day,start_time,end_time', { count: 'exact' })
+    .eq('organization_id', organizationId).in('event_date', dates).eq('recurrence', 'なし');
+  if (candidates.error) throw candidates.error;
+  if (candidates.count !== candidates.data.length) throw new Error('既存予定の照合範囲が広すぎます。日付を分けて再確認してください。');
+  const existing = new Set(candidates.data.map((row) => calendarImportKey(mapCalendarEvent(row))));
+  const next = events.filter((event) => {
+    const key = calendarImportKey(event);
+    if (existing.has(key)) return false;
+    existing.add(key);
+    return true;
+  });
+  if (!next.length) return [];
+
+  // Identical batches from two tabs resolve to the same IDs. Conflict handling
+  // is insert-only: even if the original event was edited, it is never changed.
+  const stable = await Promise.all(next.map(async (event) => {
+    const key = new TextEncoder().encode(JSON.stringify(['calendar-import-v1', organizationId, calendarImportKey(event)]));
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', key)).slice(0, 16);
+    hash[6] = (hash[6] & 0x0f) | 0x80;
+    hash[8] = (hash[8] & 0x3f) | 0x80;
+    const hex = Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    return { ...event, id: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}` };
+  }));
+  const result = await client.from('calendar_events')
+    .upsert(stable.map((event) => calendarEventPayload(organizationId, event)), { onConflict: 'organization_id,id', ignoreDuplicates: true })
+    .select('id');
+  if (result.error) throw result.error;
+  const inserted = new Set(result.data.map((row) => row.id));
+  return stable.filter((event) => inserted.has(event.id));
 }
 
 export async function saveDailyChildPlan(organizationId: string, plan: DailyChildPlan) {

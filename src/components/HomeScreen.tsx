@@ -135,6 +135,7 @@ interface HomeScreenProps {
   onSaveStaffSchedule: (item: StaffScheduleItem) => Promise<void> | void;
   onDeleteStaffSchedule: (itemId: string) => Promise<void> | void;
   onSaveCalendarEvent: (event: CalendarEvent) => Promise<void> | void;
+  onImportCalendarEvents: (events: CalendarEvent[]) => Promise<number>;
   onDeleteCalendarEvent: (eventId: string) => Promise<void> | void;
   onSaveDailyChildPlan: (plan: DailyChildPlan) => Promise<void> | void;
   onSyncAbsenceTransport: (date: string, childId: string) => Promise<number>;
@@ -243,6 +244,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onSaveStaffSchedule,
   onDeleteStaffSchedule,
   onSaveCalendarEvent,
+  onImportCalendarEvents,
   onDeleteCalendarEvent,
   onSaveDailyChildPlan,
   onSyncAbsenceTransport,
@@ -582,7 +584,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {activePanel === 'attendance' && <AttendanceHomePanel onLoadOperationalPeriod={onLoadOperationalPeriod} records={attendanceRecords} shiftTemplates={staffShiftTemplates} shiftRequests={staffShiftRequests} corrections={attendanceCorrections} recorderProfiles={recorderProfiles} activeRecorder={activeRecorder} canManageShifts={canManageShifts} canApproveCorrections={!organizationId || currentUser?.role === 'admin'} qrKioskEnabled={Boolean(organizationId)} calendarEvents={calendarEvents} childrenList={childrenList} dailyChildPlans={dailyChildPlans} dailyTransportRequirements={dailyTransportRequirements} transportRuns={transportRuns} onSaveRecord={onSaveAttendance} onSaveRecords={onSaveAttendanceRecords} onDeleteRecord={onDeleteAttendance} onSaveShiftRequest={onSaveStaffShiftRequest} onSaveShiftRequestDefaults={onSaveShiftRequestDefaults} onReviewShiftRequest={onReviewStaffShiftRequest} onDeleteShiftRequest={onDeleteReviewedStaffShiftRequest} onPunch={onPunchAttendance} onRequestCorrection={onRequestAttendanceCorrection} onReviewCorrection={onReviewAttendanceCorrection} />}
 
-        {activePanel === 'calendar' && <CalendarPanel events={calendarEvents} recorderProfiles={recorderProfiles} childrenList={childrenList} selectedDate={todayWorkLaunch.date} onDateChange={(date) => setTodayWorkLaunch((current) => ({ ...current, date }))} canEdit={canManageCalendar} onSave={onSaveCalendarEvent} onDelete={onDeleteCalendarEvent} />}
+        {activePanel === 'calendar' && <CalendarPanel events={calendarEvents} recorderProfiles={recorderProfiles} childrenList={childrenList} selectedDate={todayWorkLaunch.date} onDateChange={(date) => setTodayWorkLaunch((current) => ({ ...current, date }))} canEdit={canManageCalendar} onSave={onSaveCalendarEvent} onImport={onImportCalendarEvents} onDelete={onDeleteCalendarEvent} />}
 
         {activePanel === 'monthlySchedule' && (
           <MonthlyTransportPlanner

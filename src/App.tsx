@@ -122,6 +122,7 @@ import {
   saveAttendanceRecord,
   saveAttendanceRecords,
   saveCalendarEvent,
+  insertCalendarImport,
   saveDailyChildPlan,
   syncAbsenceTransport,
   saveDailyTransportRequirement,
@@ -153,6 +154,7 @@ import {
 } from './utils/offlineQueue';
 import { showAnnouncementNotification } from './utils/deviceNotifications';
 import { getLocalDateString } from './utils/weekdays';
+import { calendarImportKey } from './utils/calendarImport';
 import { applySiblingSelection } from './utils/childSiblings';
 import { createWorkspaceRefreshQueue } from './services/workspaceRefreshQueue';
 import { workspaceLoadPlan } from './services/workspaceLoadPlan';
@@ -1426,6 +1428,26 @@ export default function App() {
     } catch (error) { persistError(error); }
   };
 
+  const handleImportCalendarEvents = async (newEvents: CalendarEvent[]) => {
+    if (!canManageCalendar) throw new Error('業務カレンダーを変更する権限がありません。');
+    try {
+      const known = new Set(calendarEvents.filter((event) => event.recurrence === 'なし').map(calendarImportKey));
+      const candidates = newEvents.filter((event) => {
+        const key = calendarImportKey(event);
+        if (known.has(key)) return false;
+        known.add(key);
+        return true;
+      });
+      const added = organizationId ? await insertCalendarImport(organizationId, candidates) : candidates;
+      const ids = new Set(added.map((event) => event.id));
+      if (added.length) setCalendarEvents((previous) => [...added, ...previous.filter((event) => !ids.has(event.id))]);
+      return added.length;
+    } catch (error) {
+      recordDiagnostic('api.other', error);
+      throw new Error('一括登録を確認できませんでした。入力は残しています。接続を確認し、もう一度お試しください。');
+    }
+  };
+
   const handleSaveDailyChildPlan = async (plan: DailyChildPlan) => {
     if (!canManageTransport) throw new Error('利用予定を変更する権限がありません。');
     try {
@@ -2490,6 +2512,7 @@ export default function App() {
             onSaveStaffSchedule={handleSaveStaffSchedule}
             onDeleteStaffSchedule={handleDeleteStaffSchedule}
             onSaveCalendarEvent={handleSaveCalendarEvent}
+            onImportCalendarEvents={handleImportCalendarEvents}
             onDeleteCalendarEvent={handleDeleteCalendarEvent}
             onSaveDailyChildPlan={handleSaveDailyChildPlan}
             onSyncAbsenceTransport={async (date, childId) => {
