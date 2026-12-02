@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowLeft, ArrowRight, Check, ClipboardPaste, LockKeyhole, Users, X } from 'lucide-react';
 import type { CalendarEvent } from '../types';
 import { buildCalendarImportEvents, CALENDAR_IMPORT_COLUMNS, CALENDAR_IMPORT_LIMIT, previewCalendarImport, type CalendarImportVisibility } from '../utils/calendarImport';
@@ -83,7 +84,7 @@ export function CalendarImportDialog({ events, onClose, onImport, onImported }: 
     }
   };
 
-  return <div className="fixed inset-0 z-[120] flex items-end justify-center bg-slate-950/55 sm:items-center sm:p-4">
+  return createPortal(<div className="fixed inset-0 z-[120] flex items-end justify-center bg-slate-950/55 sm:items-center sm:p-4">
     <div role="dialog" aria-modal="true" aria-labelledby="calendar-import-title" onKeyDown={(event) => { if (event.key === 'Escape' && !saving) onClose(); }} className="flex max-h-[94dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-xl sm:rounded-2xl">
       <header className="shrink-0 border-b border-slate-200 bg-slate-50 px-4 py-3 sm:px-6 sm:py-4">
         <div className="flex items-center justify-between gap-3">
@@ -165,7 +166,7 @@ export function CalendarImportDialog({ events, onClose, onImport, onImported }: 
         {step === 3 && <><button type="button" disabled={saving} onClick={() => setStep(2)} className={secondary}><ArrowLeft aria-hidden="true" className="h-4 w-4" />確認に戻る</button>{message ? <button type="button" onClick={onClose} className={primary}>カレンダーへ戻る</button> : <button type="button" disabled={saving || !selectedRows.length || !visibility} onClick={save} className={primary}>{saving ? '登録中…' : `${selectedRows.length}件を登録`}</button>}</>}
       </footer>
     </div>
-  </div>;
+  </div>, document.body);
 }
 
 function CountTile({ label, count, tone }: { label: string; count: number; tone: 'teal' | 'amber' | 'rose' }) {

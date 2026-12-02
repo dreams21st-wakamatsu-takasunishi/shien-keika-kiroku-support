@@ -1411,13 +1411,16 @@ export default function App() {
     }
   };
 
-  const handleSaveCalendarEvent = async (event: CalendarEvent) => {
-    if (!canManageCalendar) throw new Error('業務カレンダーを変更する権限がありません。');
+  const handleSaveCalendarEvent = async (event: CalendarEvent, previous?: CalendarEvent) => {
+    if (remoteMode && !auth.profile) throw new Error('ログインを確認してください。');
     try {
-      if (organizationId) await saveCalendarEvent(organizationId, event);
-      setCalendarEvents((previous) => [event, ...previous.filter((candidate) => candidate.id !== event.id)]);
+      const saved = organizationId ? await saveCalendarEvent(organizationId, event, previous) : event;
+      setCalendarEvents((current) => [saved, ...current.filter((candidate) => candidate.id !== event.id)]);
       setDataError(null);
-    } catch (error) { persistError(error); }
+    } catch (error) {
+      recordDiagnostic('api.other', error);
+      throw error;
+    }
   };
 
   const handleDeleteCalendarEvent = async (eventId: string) => {
@@ -2481,6 +2484,7 @@ export default function App() {
             canManageCommunications={canManageCommunications}
             canManageShifts={canManageShifts}
             canManageCalendar={canManageCalendar}
+            canEditCalendar={!remoteMode || Boolean(auth.profile)}
             canManageTransport={canManageTransport}
             onNavigate={(tab) => {
               if (tab === 'records') setRecordFilterChildId(null);

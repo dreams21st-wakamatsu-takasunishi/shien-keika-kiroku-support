@@ -2,6 +2,7 @@ import { supabase } from '../lib/supabase';
 import { recordSavePayload } from './recordSaveWorkflow';
 import { assertDraftMergeSynced } from '../utils/recordEntry';
 import { CALENDAR_IMPORT_LIMIT, calendarImportKey } from '../utils/calendarImport';
+import { normalizeWorkCalendarLabels, type WorkCalendarLabel } from '../utils/workCalendar';
 import {
   Announcement,
   AnnouncementConfirmation,
@@ -1095,9 +1096,37 @@ function calendarEventPayload(organizationId: string, event: CalendarEvent) {
   };
 }
 
-export async function saveCalendarEvent(organizationId: string, event: CalendarEvent) {
-  const { error } = await assertSupabase().from('calendar_events')
-    .upsert(calendarEventPayload(organizationId, event), { onConflict: 'organization_id,id' });
+export async function saveCalendarEvent(organizationId: string, event: CalendarEvent, previous?: CalendarEvent) {
+  const table = assertSupabase().from('calendar_events');
+  const payload = calendarEventPayload(organizationId, event);
+  const { data, error } = await (previous
+    ? table.update(payload).eq('organization_id', organizationId).eq('id', event.id).eq('updated_at', previous.updatedAt)
+    : table.insert(payload)).select('*').maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error('予定が更新されたか、編集できない予定です。画面を更新してご確認ください。');
+  return mapCalendarEvent(data);
+}
+
+export async function loadPersonalCalendarEvents(organizationId: string, first: string, last: string) {
+  const { data, error, count } = await assertSupabase().from('calendar_events').select('*', { count: 'exact' })
+    .eq('organization_id', organizationId).lte('event_date', last)
+    .or(`event_date.gte.${first},end_date.gte.${first},and(recurrence.neq.なし,end_date.is.null)`)
+    .order('event_date').order('id').limit(500);
+  if (error) throw error;
+  if (count !== data.length) throw new Error('この期間の予定が多すぎて表示できません。事業所端末でご確認ください。');
+  return data.map(mapCalendarEvent);
+}
+
+export async function loadWorkCalendarLabels(organizationId: string) {
+  const { data, error } = await assertSupabase().from('calendar_label_settings')
+    .select('labels').eq('organization_id', organizationId).maybeSingle();
+  if (error) throw error;
+  return normalizeWorkCalendarLabels(data?.labels);
+}
+
+export async function saveWorkCalendarLabels(organizationId: string, labels: WorkCalendarLabel[]) {
+  const { error } = await assertSupabase().from('calendar_label_settings')
+    .upsert({ organization_id: organizationId, labels: normalizeWorkCalendarLabels(labels) }, { onConflict: 'organization_id' });
   if (error) throw error;
 }
 
@@ -1132,10 +1161,13 @@ export async function insertCalendarImport(organizationId: string, events: Calen
   }));
   const result = await client.from('calendar_events')
     .upsert(stable.map((event) => calendarEventPayload(organizationId, event)), { onConflict: 'organization_id,id', ignoreDuplicates: true })
-    .select('id');
+    .select('id,created_at,updated_at,created_by');
   if (result.error) throw result.error;
-  const inserted = new Set(result.data.map((row) => row.id));
-  return stable.filter((event) => inserted.has(event.id));
+  const inserted = new Map<string, { created_at: string; updated_at: string; created_by: string | null }>(result.data.map((row) => [row.id, row]));
+  return stable.flatMap((event) => {
+    const row = inserted.get(event.id);
+    return row ? [{ ...event, createdAt: row.created_at, updatedAt: row.updated_at, createdBy: row.created_by || undefined }] : [];
+  });
 }
 
 export async function saveDailyChildPlan(organizationId: string, plan: DailyChildPlan) {

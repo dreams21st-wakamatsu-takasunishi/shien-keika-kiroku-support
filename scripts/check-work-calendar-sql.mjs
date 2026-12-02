@@ -1,0 +1,92 @@
+// Production migration against synthetic in-memory PostgreSQL. No remote paths.
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { delimiter, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const packagePath = process.argv[2] || (process.env.PATH || '').split(delimiter)
+  .map((path) => resolve(path, '..', '@electric-sql/pglite/dist/index.js')).find(existsSync);
+if (!packagePath) throw Error('Run with npm exec --package=@electric-sql/pglite or provide the local runtime path.');
+const { PGlite } = await import(pathToFileURL(resolve(packagePath)).href);
+const db = new PGlite();
+let checks = 0;
+const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
+const query = async (text) => (await db.query(text)).rows;
+const denied = async (text) => { await assert.rejects(() => db.exec(text), (error) => error.code === '42501'); checks++; };
+const org = '11111111-1111-4111-8111-111111111111';
+const foreign = '22222222-2222-4222-8222-222222222222';
+const a = '33333333-3333-4333-8333-333333333333';
+const b = '44444444-4444-4444-8444-444444444444';
+const manager = '55555555-5555-4555-8555-555555555555';
+const outsider = '66666666-6666-4666-8666-666666666666';
+const eventId = (n) => `77777777-7777-4777-8777-${String(n).padStart(12, '0')}`;
+const claim = (id) => db.exec(`set test.actor = '${id}'`);
+const seed = (n, title, visibility = '全体', members = [], kind = '会議', organization = org) =>
+  `insert into calendar_events(organization_id,id,title,event_type,event_date,all_day,visibility,recorder_profile_ids) values ('${organization}','${eventId(n)}','${title}','${kind}','2026-12-02',true,'${visibility}','${JSON.stringify(members)}')`;
+const labels = JSON.stringify(Array.from({ length: 14 }, (_, index) => ({ key: String(index), name: '架空', color: '#2563eb' })));
+
+try {
+  const historic = readFileSync('supabase/migrations/202608030002_today_operations.sql', 'utf8');
+  const originalCalendar = historic.slice(historic.indexOf('create table if not exists public.calendar_events'), historic.indexOf('create table if not exists public.calendar_notification_deliveries'));
+  await db.exec(`
+    create role authenticated; create role anon; create schema auth;
+    grant usage on schema public, auth to authenticated, anon;
+    create table organizations(id uuid primary key);
+    create table profiles(id uuid primary key, organization_id uuid, can_manage boolean, active boolean default true);
+    create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.actor',true),'')::uuid $$;
+    create function current_organization_id() returns uuid language sql stable security definer as $$ select organization_id from profiles where id=auth.uid() and active $$;
+    create function current_recorder_profile_id() returns uuid language sql stable as $$ select auth.uid() $$;
+    create function current_user_has_permission(p text) returns boolean language sql stable security definer as $$ select coalesce((select can_manage from profiles where id=auth.uid() and active),false) $$;
+    insert into organizations values ('${org}'),('${foreign}');
+    insert into profiles values ('${a}','${org}',false),('${b}','${org}',false),('${manager}','${org}',true),('${outsider}','${foreign}',false);
+  `);
+  await db.exec(originalCalendar);
+  await db.exec(readFileSync('supabase/migrations/202608270001_calendar_staff_leave.sql', 'utf8'));
+  await db.exec(`alter table calendar_events enable row level security;
+    create function set_updated_at() returns trigger language plpgsql as $$ begin new.updated_at=now(); return new; end $$;
+    create trigger calendar_events_updated_at before update on calendar_events for each row execute function set_updated_at();
+    grant select, insert, update, delete on calendar_events to authenticated;
+    ${seed(1,'shared')}; ${seed(2,'staff-a','関係者のみ',[a])}; ${seed(3,'staff-b','関係者のみ',[b])};
+    ${seed(4,'management','管理者のみ')}; ${seed(5,'leave','全体',[],'職員休み')}; ${seed(6,'foreign','全体',[],'会議',foreign)};
+  `);
+  const baseline = await query('select * from calendar_events order by id');
+  await db.exec(readFileSync('supabase/migrations/202612020001_business_calendar_staff_labels.sql', 'utf8'));
+  equal(await query('select * from calendar_events order by id'), baseline);
+  await db.exec('set role anon');
+  await denied('select * from calendar_events');
+  await denied('select * from calendar_label_settings');
+  await db.exec('set role authenticated');
+  await claim(a);
+  equal((await query('select title from calendar_events order by id')).map((row) => row.title), ['shared','staff-a','leave']);
+  await db.exec(seed(7,'staff-adds'));
+  equal(await query(`select created_by from calendar_events where id='${eventId(7)}'`), [{ created_by: a }]);
+  await db.exec(seed(8,'staff-adds-related','関係者のみ',[a,b]));
+  await denied(seed(9,'not-a-member','関係者のみ',[b]));
+  await denied(seed(9,'locked','管理者のみ'));
+  await denied(seed(9,'cross-org','全体',[],'会議',foreign));
+  await denied(seed(9,'staff-leave','全体',[],'職員休み'));
+  equal(await query(`update calendar_events set title='staff-edits-related' where id='${eventId(2)}' returning title`), [{ title: 'staff-edits-related' }]);
+  const [{ stamp }] = await query(`select updated_at::text as stamp from calendar_events where id='${eventId(1)}'`);
+  equal(await query(`update calendar_events set title='staff-edits-shared' where id='${eventId(1)}' and updated_at='${stamp}' returning title`), [{ title: 'staff-edits-shared' }]);
+  equal(await query(`update calendar_events set title='stale-change' where id='${eventId(1)}' and updated_at='${stamp}' returning title`), []);
+  for (const inaccessible of [3,4,5,6]) equal(await query(`update calendar_events set title='should-not-save' where id='${eventId(inaccessible)}' returning title`), []);
+  await denied(`update calendar_events set visibility='全体' where id='${eventId(2)}'`);
+  await denied(`update calendar_events set recorder_profile_ids='["${a}","${b}"]' where id='${eventId(2)}'`);
+  await denied(`update calendar_events set event_type='職員休み' where id='${eventId(1)}'`);
+  await denied(`update calendar_events set id='${eventId(11)}' where id='${eventId(1)}'`);
+  equal(await query(`delete from calendar_events where id='${eventId(7)}' returning id`), []);
+  await denied(`insert into calendar_label_settings values ('${org}','${labels}')`);
+  await claim(manager);
+  equal(await query(`select title from calendar_events where id='${eventId(4)}'`), [{ title: 'management' }]);
+  await db.exec(`insert into calendar_label_settings values ('${org}','${labels}')`);
+  await db.exec(`update calendar_events set visibility='管理者のみ' where id='${eventId(2)}'`);
+  equal((await query(`delete from calendar_events where id='${eventId(7)}' returning id`)).length, 1);
+  await claim(a);
+  equal((await query('select labels from calendar_label_settings')).length, 1);
+  equal(await query(`update calendar_label_settings set labels='${labels}' returning organization_id`), []);
+  equal(await query(`select title from calendar_events where id='${eventId(2)}'`), []);
+  await claim(outsider);
+  equal(await query('select * from calendar_label_settings'), []);
+  equal(await query('select title from calendar_events'), [{ title: 'foreign' }]);
+  console.log(JSON.stringify({ passed: true, checks, productionRowsRead: 0, productionRowsWritten: 0 }));
+} finally { await db.close(); }

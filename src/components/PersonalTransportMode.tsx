@@ -40,6 +40,7 @@ import { getLocalDateString } from '../utils/weekdays';
 import { PersonalStaffQr } from './AttendanceQr';
 import { TransportScheduleBoard } from './TransportScheduleBoard';
 import {LegalTrainingWorkspace} from './DeferredAppScreens';
+import { PersonalWorkCalendar } from './PersonalWorkCalendar';
 
 interface PersonalTransportModeProps {
   currentUser: UserProfile;
@@ -144,6 +145,7 @@ function groupPlannedTime(group: TransportStopGroup) {
 
 export const PersonalTransportMode: React.FC<PersonalTransportModeProps> = ({ currentUser, onSignOut, onExit }) => {
   const [trainingOpen,setTrainingOpen]=useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(false);
   const [serviceDate, setServiceDate] = useState(getLocalDateString());
   const [view, setView] = useState<'mine' | 'all'>('mine');
   const [dashboard, setDashboard] = useState<TransportFieldDashboard | null>(null);
@@ -174,15 +176,16 @@ export const PersonalTransportMode: React.FC<PersonalTransportModeProps> = ({ cu
     }
   }, [serviceDate]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { if (!calendarOpen) void refresh(); }, [refresh, calendarOpen]);
 
   useEffect(() => {
+    if (calendarOpen) return;
     const timer = window.setInterval(() => void refresh(false), 30_000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, calendarOpen]);
 
   useEffect(() => {
-    const handleOnline = () => { setOnline(true); void refresh(false); };
+    const handleOnline = () => { setOnline(true); if (!calendarOpen) void refresh(false); };
     const handleOffline = () => setOnline(false);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
@@ -190,10 +193,10 @@ export const PersonalTransportMode: React.FC<PersonalTransportModeProps> = ({ cu
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [refresh]);
+  }, [refresh, calendarOpen]);
 
   useEffect(() => {
-    if (!supabase) return;
+    if (!supabase || calendarOpen) return;
     const channel = supabase
       .channel(`transport-field:${currentUser.organizationId}:${serviceDate}`)
       .on('postgres_changes', {
@@ -228,7 +231,7 @@ export const PersonalTransportMode: React.FC<PersonalTransportModeProps> = ({ cu
       }, () => void refresh(false))
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
-  }, [currentUser.organizationId, currentUser.recorderProfileId, refresh, serviceDate]);
+  }, [currentUser.organizationId, currentUser.recorderProfileId, refresh, serviceDate, calendarOpen]);
 
   useEffect(() => {
     if (!toast) return;
@@ -355,6 +358,7 @@ export const PersonalTransportMode: React.FC<PersonalTransportModeProps> = ({ cu
     }
   };
 
+  if (calendarOpen) return <div key={`${currentUser.organizationId}:${currentUser.id}`}><PersonalWorkCalendar user={currentUser} onBack={() => setCalendarOpen(false)} /></div>;
   if(trainingOpen)return <div className="min-h-dvh bg-slate-100 p-3 pt-[max(1rem,env(safe-area-inset-top))]"><main className="mx-auto max-w-5xl space-y-3"><button type="button" className="min-h-11 rounded-xl border border-slate-300 bg-white px-4 font-bold" onClick={()=>setTrainingOpen(false)}>出退勤・送迎へ戻る</button><LegalTrainingWorkspace key={`${currentUser.organizationId}:${currentUser.id}`} user={currentUser} onSignOut={onSignOut}/></main></div>;
   return (
     <div className="min-h-dvh bg-slate-100 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-slate-900">
@@ -388,6 +392,7 @@ export const PersonalTransportMode: React.FC<PersonalTransportModeProps> = ({ cu
         )}
 
         <PersonalStaffQr currentUser={currentUser} />
+        <button type="button" onClick={() => setCalendarOpen(true)} className="min-h-12 w-full rounded-xl border border-teal-200 bg-white px-4 text-left font-black text-teal-800">業務カレンダーの確認・入力</button>
         <button type="button" onClick={()=>setTrainingOpen(true)} className="min-h-12 w-full rounded-xl border border-teal-200 bg-white px-4 text-left font-black text-teal-800">法定研修・自分の受講状況を確認</button>
 
         <section className="rounded-2xl bg-white p-3 shadow-sm">
