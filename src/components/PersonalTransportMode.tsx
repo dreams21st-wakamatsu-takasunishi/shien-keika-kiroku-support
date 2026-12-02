@@ -1,4 +1,5 @@
 import { ManualLinks } from './ManualLinks';
+import { DisplayThemeControl } from './DisplayTheme';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -372,6 +373,7 @@ export const PersonalTransportMode: React.FC<PersonalTransportModeProps> = ({ cu
           {onExit && (
             <button type="button" onClick={onExit} className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-slate-700" aria-label="管理画面へ戻る" title="管理画面へ戻る"><Undo2 className="h-5 w-5" /></button>
           )}
+          <DisplayThemeControl compact onDarkHeader />
           <button type="button" onClick={() => void requestNotifications()} className="grid h-10 w-10 place-items-center rounded-xl border border-slate-700" aria-label="通知を有効にする"><Bell className="h-5 w-5" /></button>
           <button type="button" onClick={onSignOut} className="grid h-10 w-10 place-items-center rounded-xl border border-slate-700" aria-label="ログアウト"><LogOut className="h-5 w-5" /></button>
         </div>

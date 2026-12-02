@@ -320,7 +320,7 @@ export const RecordPreview: React.FC<RecordPreviewProps> = ({
         {/* Document Preview (A4 Paper view) */}
         <div className="order-2 space-y-4 lg:order-1 lg:col-span-2">
           <div className="bg-slate-200/80 p-4 rounded-xl border border-slate-300 shadow-inner overflow-x-auto">
-            <div id="pdf-preview-target-container" className="bg-white shadow-xl rounded-xs">
+            <div id="pdf-preview-target-container" data-theme-surface="light" className="bg-white text-slate-950 shadow-xl rounded-xs">
               <PDFDocument
                 record={record}
                 id="pdf-document-target"

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./displayTheme.css";
 
 .morning-workspace{min-width:0;overflow:hidden;border:1px solid #cbd5e1;border-radius:1rem;background:white}
 .morning-fixed-status{display:flex;align-items:center;gap:.75rem;min-height:3.5rem;max-height:3.5rem;overflow:hidden;padding:.5rem .75rem;border:1px solid #cbd5e1;border-radius:.75rem;background:#f8fafc}
@@ -260,22 +261,22 @@ textarea {
     input[type="month"], input[type="week"], input[type="email"],
     input[type="tel"], input[type="url"], input[type="password"], textarea, select
   ):not(:disabled):not([readonly]):not([aria-readonly="true"]):not([data-input-appearance="plain"]):not([aria-invalid="true"]):not([class*="border-red-"]):not([class*="border-rose-"]):not([class*="border-amber-"]):not([class*="border-orange-"]):not([class*="text-white"]):is(:not([class*="bg-"]),[class*="bg-white"],[class*="bg-transparent"],[class*="bg-slate-50"],[class*="bg-slate-100"],[class*="bg-gray-50"],[class*="bg-gray-100"]):not([class*="bg-red-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-orange-"]) {
-    background-color: #edf5ff;
-    border-color: #6484a3;
+    background-color: var(--field-filled-bg, #edf5ff);
+    border-color: var(--field-filled-border, #6484a3);
 
     &[data-input-fill="empty"] {
-      background-color: #fff8df;
-      border-color: #947b39;
+      background-color: var(--field-empty-bg, #fff8df);
+      border-color: var(--field-empty-border, #947b39);
     }
 
     &::placeholder {
-      color: #52657a;
+      color: var(--field-placeholder, #52657a);
       opacity: 1;
     }
 
     &:focus {
-      border-color: #0369a1;
-      outline: 2px solid #0284c7;
+      border-color: var(--field-focus-border, #0369a1);
+      outline: 2px solid var(--field-focus-outline, #0284c7);
       outline-offset: 2px;
     }
   }

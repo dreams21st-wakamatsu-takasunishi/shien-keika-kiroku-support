@@ -24,7 +24,7 @@ function ReportSheet({ report, onEdit }: { report: VisitReport; onEdit?: (target
     onEdit ? <button type="button" className="visiting-preview-link" aria-label={`${label}を編集`} title={`${label}を編集`}
       onClick={() => onEdit(target)}>{value || '—'}</button> : value || '—';
   return (
-    <article className="visiting-report-sheet">
+    <article className="visiting-report-sheet" data-theme-surface="light">
       <p>（様式４）</p>
       <h3>報告書（保育所等訪問支援）</h3>
       <div className="visiting-report-author">

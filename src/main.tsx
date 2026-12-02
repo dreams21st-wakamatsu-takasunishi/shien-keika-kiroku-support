@@ -5,6 +5,7 @@ import './index.css';
 import { APP_VERSION } from './hooks/useAppUpdate';
 import { InputFieldAppearance } from './components/InputFieldAppearance';
 import { installDiagnostics } from './services/diagnostics';
+import { DisplayThemeProvider } from './components/DisplayTheme';
 
 const disposeDiagnostics = installDiagnostics(APP_VERSION);
 if (import.meta.hot) import.meta.hot.dispose(disposeDiagnostics);
@@ -12,7 +13,7 @@ if (import.meta.hot) import.meta.hot.dispose(disposeDiagnostics);
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <InputFieldAppearance />
-    <App />
+    <DisplayThemeProvider><App /></DisplayThemeProvider>
   </StrictMode>,
 );
 

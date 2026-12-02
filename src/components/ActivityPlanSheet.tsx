@@ -15,7 +15,7 @@ export function ActivityPlanSheet({ plan, dirty = false, activeField, onSelectFi
   const jump = (key: string, label: string, value: React.ReactNode, empty = '未入力', inline = false) =>
     onSelectField ? <button type="button" disabled={navigationDisabled} aria-label={`編集：${label}`} className={`activity-sheet-jump${inline ? ' is-inline' : ''}`} onClick={() => onSelectField(key)}>{value || <span className="activity-sheet-empty">{empty}</span>}</button> : value;
   const notes = [['活動場所', c.location, 'targetLocation'], ['役割分担', c.roles, 'roles'], ['参加しやすくする配慮', c.considerations, 'considerations'], ['安全確認・緊急時の対応', c.safety, 'safety']].filter(([, value, key]) => onSelectField || value || activeField === key);
-  return <div className="activity-sheet" aria-label="指導案の帳票">
+  return <div className="activity-sheet" data-theme-surface="light" aria-label="指導案の帳票">
     <p className="activity-sheet-meta">{plan.isTemplate ? 'ひな形' : <span {...mark('date')}>{jump('date', '実施日', `実施日：${plan.date || '未設定'}`, undefined, true)}</span>} ／ <span {...mark('status')}>{jump('status', '状態', plan.status, undefined, true)}</span>{dirty ? ' ／ 未保存の入力内容' : ''}{(onSelectField || activeField === 'startTime') && !rows.length && <span {...mark('startTime')}> ／ {jump('startTime', '開始時刻', `開始：${c.startTime || '未設定'}`, undefined, true)}</span>}</p>
     <table className="activity-sheet-overview">
       <colgroup><col style={{ width: '11%' }} /><col style={{ width: '33%' }} /><col style={{ width: '22%' }} /><col style={{ width: '34%' }} /></colgroup>

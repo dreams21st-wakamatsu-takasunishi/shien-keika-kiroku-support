@@ -1,6 +1,7 @@
 import {useRef,useState,type FormEvent} from 'react';
 import {Building2,ChevronRight,FileText,IdCard,LockKeyhole,QrCode,ShieldCheck} from 'lucide-react';
 import {ManualLinks} from './ManualLinks';
+import { DisplayThemeControl } from './DisplayTheme';
 import {AttendanceQrScanner} from './AttendanceQrScanner';
 import {FacilityQrPunchControls} from './AttendanceQr';
 import {FacilityStaffChoice} from './FacilityStaffChoice';
@@ -44,6 +45,7 @@ export function AuthScreen({onUnifiedSignIn,onQrSignIn,onFacilitySignIn,initialM
    <header className="mb-6 text-center text-white"><span className="mx-auto mb-3 grid h-14 w-14 place-items-center rounded-2xl bg-teal-600"><FileText className="h-7 w-7"/></span><h1 className="text-xl font-bold">Dサポート</h1><p className="mt-1 text-xs text-slate-400">児発・放課後等デイサービス向け共有記録システム</p></header>
    <section className="rounded-2xl border border-slate-800 bg-white p-5 shadow-2xl sm:p-6" aria-label="Dサポートのログイン">
     <ManualLinks screen="auth" className="mb-4"/>
+    <div className="mb-4 flex justify-end"><DisplayThemeControl /></div>
     <p className="mb-5 flex gap-2 rounded-xl border border-teal-200 bg-teal-50 p-3 text-xs leading-relaxed text-teal-900"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0"/>管理者が登録・招待した職員のみ利用できます。</p>
     {message&&<p role="alert" className="mb-4 break-words rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm leading-relaxed text-amber-950">{message}</p>}
     {choice?<FacilityStaffChoice choice={choice} onSelect={onFacilitySignIn} onBusyChange={setSubmitting} onBack={error=>{setChoice(null);setMessage(error||'');}}/>:<>

@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {Header} from '../../src/components/Header';
 import {RecordForm} from '../../src/components/DeferredAppScreens';
 import {AuthScreen} from '../../src/components/AuthScreen';
+import {DisplayThemeProvider} from '../../src/components/DisplayTheme';
 import {switchUserSafely,type PrepareUserSwitch} from '../../src/utils/userSwitch';
 import {UNIFIED_TEMPLATE,UNIFIED_TEMPLATE_ID} from '../../src/data/unifiedTemplate';
 import {getLocalDateString} from '../../src/utils/weekdays';
@@ -21,4 +22,4 @@ function Fixture(){
  return <><Header activeTab="form" setActiveTab={()=>{}} unapprovedCount={0} onNewRecord={()=>{}} currentUser={mode==='local'?null:{id:userId,organizationId:'local',displayName:user,role:mode==='admin'?'admin':'staff'}} activeRecorder={{...staff,displayName:user}} onSwitchUser={mode==='local'?undefined:()=>switchUserSafely({dirtyAreas:model.dirty?['活動・指導案']:[],prepare:mode==='prepare-error'?async()=>{throw Error('共有保存に失敗しました。ユーザーは切り替えていません。');}:guard.current,signOut:async()=>{model.signOut++;if(model.delay)await new Promise(resolve=>setTimeout(resolve,model.delay));return {error:model.failLogout?Error('offline'):null};},reset:()=>{model.reset++;},reload:()=>{model.reload++;setLoggedIn(false);}})}/>
  <main className="mx-auto max-w-4xl p-3"><p className="mb-3 rounded-xl bg-sky-50 p-3 text-sm">架空データのユーザー切り替え確認画面</p><RecordForm key={user} prepareUserSwitchRef={guard} userId={userId} userDisplayName={user} activeRecorder={{...staff,displayName:user}} draftKey="record-switch-test" templates={[UNIFIED_TEMPLATE]} childrenList={[child]} recorderProfiles={[staff]} onSaveRecords={async records=>({status:'saved',records})}/></main></>;
 }
-createRoot(document.getElementById('root')!).render(<Fixture/>);
+createRoot(document.getElementById('root')!).render(<DisplayThemeProvider><Fixture/></DisplayThemeProvider>);

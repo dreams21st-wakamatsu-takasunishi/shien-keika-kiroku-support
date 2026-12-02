@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { DisplayThemeControl } from './DisplayTheme';
 import {
   ArrowDown,
   ArrowUp,
@@ -221,13 +222,14 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
 
           <button type="button" onClick={() => openTab('home')} className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-label="ホームへ移動">
-            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-teal-600 shadow-sm"><FileText className="h-5 w-5" /></span>
+            <span className="hidden h-9 w-9 shrink-0 place-items-center rounded-xl bg-teal-600 shadow-sm min-[401px]:grid"><FileText className="h-5 w-5" /></span>
             <span className="min-w-0">
               <strong className="block truncate text-sm font-black sm:text-base">Dサポート</strong>
               <span className="block truncate text-[10px] font-bold text-teal-300 sm:text-[11px]">{currentLabel}</span>
             </span>
           </button>
 
+          <DisplayThemeControl compact onDarkHeader />
           <button
             type="button"
             onClick={() => void refreshApplication()}
