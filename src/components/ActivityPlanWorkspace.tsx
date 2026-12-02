@@ -5,7 +5,9 @@ import { ArrowLeft, ArrowRight, BookOpenCheck, ChevronDown, Copy, Plus, Printer,
 import { EditorActionBar } from './EditorActionBar';
 import { ActivityPlanSheet } from './ActivityPlanSheet';
 import { listActivityPlans, saveActivityPlan } from '../services/activityPlanService';
-import { ACTIVITY_MANUAL_DURATION_LIMIT, activityDuration, activityDurationLabel, activityKinds, activityStatuses, activitySupportItem, activitySupportKind, activityTemplates, activityText, activityTimeline, copyActivity, emptyActivity, restoreActivityDraft, validateActivity, type ActivityContent, type ActivityPlan } from '../utils/activityPlans';
+import { ACTIVITY_MANUAL_DURATION_LIMIT, activityDuration, activityDurationLabel, activityFromCalendar, activityKinds, activityStatuses, activitySupportItem, activitySupportKind, activityTemplates, activityText, activityTimeline, copyActivity, emptyActivity, restoreActivityDraft, validateActivity, type ActivityContent, type ActivityPlan } from '../utils/activityPlans';
+import { findActivityPlansForCalendar } from '../services/activityPlanService';
+import type { CalendarEvent } from '../types';
 import { activityDraftStorageKey, installActivityDraftCloseWarning } from '../utils/activityDraftWarning';
 import { growTextareaToContent } from '../utils/textareaSizing';
 import { ActivityTrafficWindow } from './ActivityTrafficWindow';
@@ -26,8 +28,19 @@ const tabForPreview = (key: string): EditorStep => {
   return '基本情報';
 };
 const previewKey = (key: string | null) => key === 'manualDuration' ? 'duration' : key;
-type Props = { organizationId: string; userId: string; onDirtyChange: (dirty: boolean) => void; onOpenTrafficCost: () => void; onOpenCalendar: () => void };
-export function ActivityPlanWorkspace({ organizationId, userId, onDirtyChange, onOpenCalendar }: Props) {
+type Props = { organizationId: string; userId: string; onDirtyChange: (dirty: boolean) => void; onOpenTrafficCost: () => void; onOpenCalendar: () => void; calendarEvent?: CalendarEvent };
+export function ActivityPlanWorkspace({ organizationId, userId, onDirtyChange, onOpenCalendar, calendarEvent: sourceEvent }: Props) {
+  const calendarEvent = sourceEvent?.visibility === '全体' ? sourceEvent : undefined;
+  const [calendarLookup, setCalendarLookup] = useState<{ plans?: ActivityPlan[]; failed?: boolean; attempt: number }>({ attempt: 0 });
+  const [calendarActionDone, setCalendarActionDone] = useState(false);
+  useEffect(() => {
+    if (!calendarEvent) return;
+    let current = true;
+    void findActivityPlansForCalendar(organizationId, calendarEvent).then(plans => {
+      if (current) setCalendarLookup(state => ({ ...state, plans, failed: false }));
+    }, () => { if (current) setCalendarLookup(state => ({ ...state, failed: true })); });
+    return () => { current = false; };
+  }, [organizationId, calendarEvent, calendarLookup.attempt]);
   const [trafficOpened,setTrafficOpened]=useState(false),[trafficVisible,setTrafficVisible]=useState(false);
   const trafficTrigger=useRef<HTMLButtonElement>(null);
   const storageKey = activityDraftStorageKey(organizationId, userId);
@@ -127,8 +140,9 @@ export function ActivityPlanWorkspace({ organizationId, userId, onDirtyChange, o
     setRequestedInput(key === 'duration' && plan.content.durationMode === 'manual' ? 'manualDuration' : key);
   };
   const choose = (p: ActivityPlan) => {
-    if (busy || (dirty && !window.confirm('未保存の入力を置き換えますか？保存する場合はキャンセルしてください。'))) return;
+    if (busy || (dirty && !window.confirm('未保存の入力を置き換えますか？保存する場合はキャンセルしてください。'))) return false;
     setPlan(structuredClone(p)); setDirty(!p.id || p.id.startsWith('builtin-')); setTab('基本情報'); setError(''); setMessage(''); setPreview(true); setActiveField(null); setLibraryOpen(false);
+    return true;
   };
   const create = (template?: ActivityPlan) => { const p = template ? copyActivity(template) : emptyActivity(); if (template) p.title = template.title.replace(/（ひな形）$/, ''); choose(p); };
   const save = async () => {
@@ -147,6 +161,15 @@ export function ActivityPlanWorkspace({ organizationId, userId, onDirtyChange, o
   const completed = plan.content.preparations.filter((p) => p.done).length;
   const text = activityText(plan);
   return <section className="activity-workspace space-y-4 pb-6" aria-label="活動・指導案">
+    {calendarEvent && !calendarActionDone && <section className="space-y-2 rounded-xl border border-teal-200 bg-teal-50 p-3" aria-label="カレンダーから指導案へ">
+      <p className="text-sm font-bold">業務カレンダー：{calendarEvent.date}　{calendarEvent.title}</p>
+      {calendarLookup.failed ? <p role="alert" className="text-sm">既存の指導案を確認できませんでした。<button type="button" className="ml-2 underline" onClick={() => setCalendarLookup(s => ({ attempt: s.attempt + 1 }))}>再確認</button></p>
+        : !calendarLookup.plans ? <p role="status" className="text-sm">関連する指導案を確認しています。</p>
+        : calendarLookup.plans.length ? <div className="space-y-1">
+          <p className="text-xs text-slate-700">保存済みの候補があります。新規作成せず、対象を開いてください。</p>
+          {calendarLookup.plans.map(p => <button type="button" key={p.id} className={button} disabled={busy} onClick={() => { if (choose(p)) setCalendarActionDone(true); }}>{p.title}（{p.date}・{p.status}）を開く</button>)}
+        </div> : <button type="button" className={button} disabled={busy} onClick={() => { if (choose(activityFromCalendar(calendarEvent))) setCalendarActionDone(true); }}>予定を引き継いで下書きを開く</button>}
+    </section>}
     <ManualLinks screen="activity" className="activity-no-print" />
     <DeleteWorkspaceItem resource="activity_plans" id={plan.id} revision={plan.revision} disabled={busy||dirty||organizationId==='local'} onDeleted={()=>{setList(prev=>prev.filter(row=>row.id!==plan.id));setPlan(emptyActivity());setDirty(false);setMessage('削除済みに移しました。設定から復元できます。');}}/>
     <header className="activity-no-print flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-teal-200 bg-white p-4 sm:p-5">

@@ -44,14 +44,16 @@ function statusLabel(status: MeetingCase['status']) {
   return status === '文字起こし待ち' ? '会議終了' : status;
 }
 
-export function MeetingWorkspace({ organizationId, currentUser, childrenList, calendarEvents, canReview, onDirtyChange }: {
+export function MeetingWorkspace({ organizationId, currentUser, childrenList, calendarEvents, canReview, onDirtyChange, calendarEvent }: {
   organizationId?: string;
   currentUser?: UserProfile | null;
   childrenList: ChildProfile[];
   calendarEvents: CalendarEvent[];
   canReview: boolean;
   onDirtyChange?: (dirty: boolean) => void;
+  calendarEvent?: CalendarEvent;
 }) {
+  const sourceEvent = calendarEvent?.visibility === '全体' ? calendarEvent : undefined;
   const [cases, setCases] = useState<MeetingCase[]>([]);
   const [selected, setSelected] = useState<MeetingCase | null>(null);
   const [saved, setSaved] = useState<MeetingCase | null>(null);
@@ -61,11 +63,13 @@ export function MeetingWorkspace({ organizationId, currentUser, childrenList, ca
   const [exporting, setExporting] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [message, setMessage] = useState('');
-  const [newChildIds, setNewChildIds] = useState<string[]>([]);
-  const [newDate, setNewDate] = useState(getLocalDateString());
-  const [newTitle, setNewTitle] = useState('担当者会議');
-  const [newType, setNewType] = useState<MeetingType>('担当者会議');
-  const [newCalendarId, setNewCalendarId] = useState('');
+  const [newChildIds, setNewChildIds] = useState<string[]>(() => (sourceEvent?.childIds || []).filter(id => childrenList.some(child => child.id === id)));
+  const [newDate, setNewDate] = useState(sourceEvent?.date || getLocalDateString());
+  const [newTitle, setNewTitle] = useState(sourceEvent?.title || '担当者会議');
+  const [newType, setNewType] = useState<MeetingType>(sourceEvent?.eventType === '保護者面談' ? '保護者面談' : '担当者会議');
+  const [newCalendarId, setNewCalendarId] = useState(sourceEvent?.id || '');
+  const [newLocation, setNewLocation] = useState(sourceEvent?.location || '');
+  const [casesReady, setCasesReady] = useState(false);
   const [showSheet, setShowSheet] = useState(false);
   const [search, setSearch] = useState('');
   const [staffUsers, setStaffUsers] = useState<Array<{ id: string; name: string }>>([]);
@@ -81,8 +85,8 @@ export function MeetingWorkspace({ organizationId, currentUser, childrenList, ca
   async function reloadList() {
     if (!organizationId) return;
     setLoading(true);
-    try { setCases(await listMeetingCases(organizationId)); setSaveError(''); }
-    catch (error) { setSaveError(errorText(error)); }
+    try { setCases(await listMeetingCases(organizationId)); setSaveError(''); setCasesReady(true); }
+    catch (error) { setSaveError(errorText(error)); setCasesReady(false); }
     finally { setLoading(false); }
   }
   useEffect(() => { void reloadList(); }, [organizationId]);
@@ -149,6 +153,7 @@ export function MeetingWorkspace({ organizationId, currentUser, childrenList, ca
     return `${item.title} ${childNames} ${item.meetingDate}`.includes(search.trim());
   });
   const relatedEvents = calendarEvents.filter((item) => ['会議', '保護者面談'].includes(item.eventType));
+  const linkedCases = newCalendarId ? cases.filter(item => item.calendarEventId === newCalendarId) : [];
   const isOwner = selected?.createdBy === currentUser?.id;
   const exportReady = Boolean(selected?.content.recordingExplainedAt && saved && !hasUnsavedChanges && !saving && !exporting && !saveError);
 
@@ -171,11 +176,12 @@ export function MeetingWorkspace({ organizationId, currentUser, childrenList, ca
     editContent({ terms: selected.content.terms.map((item) => item.id === id ? { ...item, ...patch } : item) });
   }
   async function createCase() {
+    if (loading || (newCalendarId && (!casesReady || linkedCases.length))) return;
     if (!organizationId || !newChildIds.length || !newTitle.trim() || !newDate) { setSaveError('児童・会議名・日付を入力してください。'); return; }
     setLoading(true); setSaveError('');
     try {
       const created = await createMeetingCase({ organizationId, childIds: newChildIds, title: newTitle.trim(), meetingType: newType,
-        meetingDate: newDate, calendarEventId: newCalendarId || undefined, content: emptyMeetingContent() });
+        meetingDate: newDate, calendarEventId: newCalendarId || undefined, content: { ...emptyMeetingContent(), location: newLocation } });
       setCases((current) => [created, ...current]); openCase(created);
     } catch (error) { setSaveError(errorText(error)); }
     finally { setLoading(false); }
@@ -230,11 +236,13 @@ export function MeetingWorkspace({ organizationId, currentUser, childrenList, ca
         <h2 className="text-lg font-black text-slate-900">新しい会議を準備</h2>
         <div className="mt-4 grid gap-3 md:grid-cols-2">
           <fieldset className="min-w-0 rounded-xl border border-slate-200 p-3"><legend className="text-sm font-bold text-slate-700">対象児童（複数選択可）</legend><div className="max-h-44 space-y-1 overflow-y-auto">{childrenList.map((item) => <label key={item.id} className="flex items-center gap-2 rounded-lg px-2 py-1 text-sm"><input type="checkbox" checked={newChildIds.includes(item.id)} onChange={(event) => setNewChildIds((current) => event.target.checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />{item.name}</label>)}</div><p className="mt-2 text-xs text-slate-500">選択順の1人目が代表児童になります。{newChildIds.length}名選択中</p></fieldset>
-          <label className="min-w-0 text-sm font-bold text-slate-700">関連するカレンダー予定（任意）<select className={inputClass} value={newCalendarId} onChange={(event) => { const id = event.target.value; setNewCalendarId(id); const found = relatedEvents.find((item) => item.id === id); if (found) { setNewDate(found.date); setNewTitle(found.title); setNewChildIds(found.childIds.filter((childId) => childrenList.some((child) => child.id === childId))); setNewType(found.eventType === '保護者面談' ? '保護者面談' : '担当者会議'); } }}><option value="">予定を選ばない</option>{relatedEvents.map((item) => <option key={item.id} value={item.id}>{item.date} {item.title}</option>)}</select></label>
+          <label className="min-w-0 text-sm font-bold text-slate-700">関連するカレンダー予定（任意）<select className={inputClass} value={newCalendarId} onChange={(event) => { const id = event.target.value; setNewCalendarId(id); const found = relatedEvents.find((item) => item.id === id); setNewLocation(found?.visibility === '全体' ? found.location || '' : ''); if (found) { setNewDate(found.date); setNewTitle(found.title); setNewChildIds(found.childIds.filter((childId) => childrenList.some((child) => child.id === childId))); setNewType(found.eventType === '保護者面談' ? '保護者面談' : '担当者会議'); } }}><option value="">予定を選ばない</option>{relatedEvents.map((item) => <option key={item.id} value={item.id}>{item.date} {item.title}</option>)}</select></label>
           <Field label="会議名" value={newTitle} onChange={setNewTitle} /><Field label="日付" value={newDate} onChange={setNewDate} type="date" />
+          <Field label="場所" value={newLocation} onChange={setNewLocation} />
           <label className="text-sm font-bold text-slate-700">種類<select className={inputClass} value={newType} onChange={(event) => setNewType(event.target.value as MeetingType)}>{(['担当者会議', '保護者面談', 'ケース会議', 'その他'] as MeetingType[]).map((item) => <option key={item}>{item}</option>)}</select></label>
         </div>
-        <button className={`${primaryButton} mt-4`} disabled={loading} onClick={() => void createCase()}><Plus className="h-4 w-4" />会議案件を作成</button>
+        {linkedCases.length ? <div className="mt-4 space-y-1"><p className="text-xs font-bold">この予定に紐づく既存の会議があります。</p>{linkedCases.map(item => <button key={item.id} className={secondaryButton} onClick={() => openCase(item)}>{item.title}を開く</button>)}</div>
+          : <button className={`${primaryButton} mt-4`} disabled={loading || Boolean(newCalendarId && !casesReady)} onClick={() => void createCase()}><Plus className="h-4 w-4" />会議案件を作成</button>}
       </div>
       <div className={panelClass}><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-black">会議一覧</h2><button className={secondaryButton} disabled={loading} onClick={() => void reloadList()}><RefreshCw className="h-4 w-4" />更新</button></div>
         <input className={`${inputClass} mt-4`} aria-label="会議を検索" placeholder="児童名・会議名・日付で検索" value={search} onChange={(event) => setSearch(event.target.value)} />

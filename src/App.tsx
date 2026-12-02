@@ -49,6 +49,9 @@ import { UNIFIED_TEMPLATE_ID } from './data/unifiedTemplate';
 import { sampleRecords, sampleChildren, sampleRecorderProfiles } from './data/sampleData';
 import { Header, ActiveTab } from './components/Header';
 import { canUseVisitingReports } from './utils/navigation';
+import { canManageChildDocuments } from './utils/childDocuments';
+import { canCarryCalendarEvent } from './utils/calendarWorkflow';
+import type { CalendarDocumentTarget } from './components/CalendarDocumentReview';
 import { LessonLearningManager, RecordForm, RecordPreview, RecordList, MeetingWorkspace,
   ChildrenManager, TeamManager, SettingsHub, TrafficCostCalculator, ActivityPlanWorkspace,
   FacilityWorkspace, LegalTrainingWorkspace, VisitingReportWorkspace, SupportPlanManager } from './components/DeferredAppScreens';
@@ -191,6 +194,10 @@ export default function App() {
   const [morningDirty,setMorningDirty]=useState(false);
   const onMorningDirtyChange=useCallback((dirty:boolean)=>{morningPendingRef.current=dirty;setMorningDirty(dirty);},[]);
   const [activeTab, setActiveTabState] = useState<ActiveTab | 'preview'>('home');
+  const [calendarRoute, setCalendarRoute] = useState<(
+    { tab: 'activityPlans' | 'meetings' | 'visitingReports'; event: CalendarEvent } |
+    { tab: 'children'; document: CalendarDocumentTarget }
+  ) & { scope: string }>();
   const setActiveTab=(tab:ActiveTab|'preview')=>{if(morningPendingRef.current&&auth.profile&&tab!==activeTab){window.alert('朝礼の入力が未保存です。保存・同時更新の確認を完了してから移動してください。');return;}setActiveTabState(tab);};
   const [learningReviewFocus,setLearningReviewFocus]=useState(0);
   const [learningDirty,setLearningDirty]=useState(false);
@@ -382,6 +389,10 @@ export default function App() {
   const workspaceScope = JSON.stringify([organizationId, auth.profile?.id, auth.profile?.role,
     auth.profile?.fieldModeOnly, auth.profile?.accessDeviceId, auth.profile?.accessDeviceKind, auth.profile?.facilityLogin]);
   const workspaceScopeRef = useRef(workspaceScope);
+  const currentCalendarRoute = calendarRoute?.tab === activeTab && calendarRoute.scope === workspaceScope ? calendarRoute : undefined;
+  useEffect(() => {
+    setCalendarRoute(current => current && (current.tab !== activeTab || current.scope !== workspaceScope) ? undefined : current);
+  }, [activeTab, workspaceScope]);
   const timingAccountRef = useRef(auth.profile?.id);
   if (workspaceScopeRef.current !== workspaceScope) {
     workspaceScopeRef.current = workspaceScope;
@@ -2440,7 +2451,7 @@ export default function App() {
         )}
 
         <div key={activeTab} className="ui-screen-enter">
-        {activeTab === 'activityPlans' && !auth.profile?.fieldModeOnly && <div key={`${organizationId || 'local'}:${auth.profile?.id || 'local'}`}><ActivityPlanWorkspace organizationId={organizationId || 'local'} userId={auth.profile?.id || 'local'} onDirtyChange={setActivityDirty} onOpenTrafficCost={() => { if (activityDirty && !window.confirm('未保存の活動案をタブに残して交通費計算へ移動しますか？')) return; setActiveTab('trafficCost'); }} onOpenCalendar={() => { if (activityDirty && !window.confirm('未保存の活動案をタブに残して業務カレンダーへ移動しますか？')) return; setHomeWorkspace('calendar'); setActiveTab('home'); }} /></div>}
+        {activeTab === 'activityPlans' && !auth.profile?.fieldModeOnly && <div key={`${organizationId || 'local'}:${auth.profile?.id || 'local'}`}><ActivityPlanWorkspace organizationId={organizationId || 'local'} userId={auth.profile?.id || 'local'} calendarEvent={currentCalendarRoute?.tab === 'activityPlans' ? currentCalendarRoute.event : undefined} onDirtyChange={setActivityDirty} onOpenTrafficCost={() => { if (activityDirty && !window.confirm('未保存の活動案をタブに残して交通費計算へ移動しますか？')) return; setActiveTab('trafficCost'); }} onOpenCalendar={() => { if (activityDirty && !window.confirm('未保存の活動案をタブに残して業務カレンダーへ移動しますか？')) return; setHomeWorkspace('calendar'); setActiveTab('home'); }} /></div>}
         {activeTab === 'facilityWork' && !auth.profile?.fieldModeOnly && <div key={`facility:${organizationId || 'local'}:${auth.profile?.id || 'local'}`}><FacilityWorkspace organizationId={organizationId || 'local'} userId={auth.profile?.id || 'local'} onDirtyChange={setFacilityDirty} /></div>}
         {activeTab === 'trafficCost' && <div key={`${organizationId || 'local'}:${auth.profile?.id || activeRecorder?.id || 'local'}`}><TrafficCostCalculator scopeKey={`${organizationId || 'local'}:${auth.profile?.id || activeRecorder?.id || 'local'}`} /></div>}
         {activeTab === 'home' && (
@@ -2486,6 +2497,17 @@ export default function App() {
             canManageCalendar={canManageCalendar}
             canEditCalendar={!remoteMode || Boolean(auth.profile)}
             canManageTransport={canManageTransport}
+            onOpenCalendarRelated={(target, event) => {
+              if (morningPendingRef.current || auth.profile?.fieldModeOnly || target === 'visit' && !canUseVisitingReports(auth.profile)) return;
+              const tab = target === 'activity' ? 'activityPlans' : target === 'meeting' ? 'meetings' : 'visitingReports';
+              if (canCarryCalendarEvent(event)) setCalendarRoute({ tab, event, scope: workspaceScope });
+              setActiveTab(tab);
+            }}
+            onOpenDocumentReview={(document) => {
+              if (morningPendingRef.current || !canManageChildDocuments(auth.profile)) return;
+              setCalendarRoute({ tab: 'children', document, scope: workspaceScope });
+              setActiveTab('children');
+            }}
             onNavigate={(tab) => {
               if (tab === 'records') setRecordFilterChildId(null);
               setActiveTab(tab);
@@ -2642,6 +2664,8 @@ export default function App() {
         )}
         {activeTab === 'meetings' && (
           <MeetingWorkspace
+            key={workspaceScope}
+            calendarEvent={currentCalendarRoute?.tab === 'meetings' ? currentCalendarRoute.event : undefined}
             organizationId={organizationId || (!remoteMode ? 'local' : undefined)}
             currentUser={auth.profile || (!remoteMode ? { id: 'local-demo', organizationId: 'local', displayName: '試用者', role: 'admin' } : null)}
             childrenList={childrenList}
@@ -2651,10 +2675,10 @@ export default function App() {
           />
         )}
         {activeTab === 'children' && (
-          <ChildrenManager childrenList={childrenList} schools={schools} transportRouteSettings={transportRouteSettings} canEdit={canManageChildren} currentUser={auth.profile} onDocumentDirtyChange={setDocumentDirty} onAddChild={handleAddChild} onUpdateChild={handleUpdateChild} onDeleteChild={handleDeleteChild} />
+          <ChildrenManager childrenList={childrenList} schools={schools} transportRouteSettings={transportRouteSettings} canEdit={canManageChildren} currentUser={auth.profile} onDocumentDirtyChange={setDocumentDirty} initialDocumentTarget={currentCalendarRoute?.tab === 'children' ? currentCalendarRoute.document : undefined} onAddChild={handleAddChild} onUpdateChild={handleUpdateChild} onDeleteChild={handleDeleteChild} />
         )}
         {activeTab === 'visitingReports' && auth.profile && canUseVisitingReports(auth.profile) && (
-          <VisitingReportWorkspace key={workspaceScope} user={auth.profile} childrenList={childrenList} onDirtyChange={setDocumentDirty} />
+          <VisitingReportWorkspace key={workspaceScope} user={auth.profile} childrenList={childrenList} calendarEvent={currentCalendarRoute?.tab === 'visitingReports' ? currentCalendarRoute.event : undefined} onDirtyChange={setDocumentDirty} />
         )}
         {activeTab === 'learning' && !auth.profile?.fieldModeOnly && (
           <LessonLearningManager scopeKey={`${organizationId || 'local'}:${auth.profile?.id || 'local'}:${auth.profile?.role || 'local'}`} childrenList={childrenList} remoteMode={remoteMode} reviewFocus={learningReviewFocus} onDirtyChange={setLearningDirty}/>

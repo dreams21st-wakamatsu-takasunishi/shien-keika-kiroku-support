@@ -15,6 +15,7 @@ import {
   UserProfile,
 } from '../types';
 import {ChildDocumentWorkspace} from './ChildDocumentWorkspace';
+import type { CalendarDocumentTarget } from './CalendarDocumentReview';
 import {canManageChildDocuments} from '../utils/childDocuments';
 import {
   ArrowDown,
@@ -49,6 +50,7 @@ interface ChildrenManagerProps {
   transportRouteSettings?: TransportRouteSettings;
   canEdit?: boolean;
   currentUser?:UserProfile|null;
+  initialDocumentTarget?: CalendarDocumentTarget;
   onDocumentDirtyChange?:(dirty:boolean)=>void;
   onAddChild: (child: ChildProfile) => void;
   onUpdateChild: (child: ChildProfile) => void;
@@ -165,6 +167,7 @@ export const ChildrenManager: React.FC<ChildrenManagerProps> = ({
   transportRouteSettings = DEFAULT_TRANSPORT_ROUTE_SETTINGS,
   canEdit = false,
   currentUser,
+  initialDocumentTarget,
   onDocumentDirtyChange,
   onAddChild,
   onUpdateChild,
@@ -197,12 +200,13 @@ export const ChildrenManager: React.FC<ChildrenManagerProps> = ({
     return () => { if (dialog.open) dialog.close(); };
   }, [isModalOpen]);
   const [editingChild, setEditingChild] = useState<ChildProfile | null>(null);
-  const [rosterView,setRosterView]=useState<'children'|'documents'>('children');
-  const [documentChild,setDocumentChild]=useState('');
+  const [rosterView,setRosterView]=useState<'children'|'documents'>(()=>initialDocumentTarget && canManageChildDocuments(currentUser) ? 'documents' : 'children');
+  const [documentChild,setDocumentChild]=useState(initialDocumentTarget?.childId || '');
+  const [calendarDocumentTarget,setCalendarDocumentTarget]=useState(initialDocumentTarget);
   const [documentDirty,setDocumentDirty]=useState(false);
   const handleDocumentDirty=useCallback((dirty:boolean)=>{setDocumentDirty(dirty);onDocumentDirtyChange?.(dirty);},[onDocumentDirtyChange]);
   const canDocuments=canManageChildDocuments(currentUser);
-  const openDocuments=(child:ChildProfile)=>{closeEditor();setDocumentChild(child.id);setRosterView('documents');};
+  const openDocuments=(child:ChildProfile)=>{closeEditor();setCalendarDocumentTarget(undefined);setDocumentChild(child.id);setRosterView('documents');};
   const rosterTabs = [
     {id:'children', name:'児童情報'},
     {id:'documents', name:'契約日・保管書類'},
@@ -662,7 +666,7 @@ export const ChildrenManager: React.FC<ChildrenManagerProps> = ({
           setRosterView(tab.id);
         }} className={`min-h-11 rounded-lg px-4 text-sm font-bold ${rosterView===tab.id?'bg-slate-950 text-white':'text-slate-700'}`}>{tab.name}</button>)}
       </div>}
-      {rosterView==='documents'&&canDocuments&&currentUser?<ChildDocumentWorkspace user={currentUser} childrenList={childrenList} initialChildId={documentChild} onDirtyChange={handleDocumentDirty}/>:<>
+      {rosterView==='documents'&&canDocuments&&currentUser?<ChildDocumentWorkspace user={currentUser} childrenList={childrenList} initialChildId={documentChild} initialDocumentTarget={calendarDocumentTarget} onDirtyChange={handleDocumentDirty}/>:<>
       {/* Top Header */}
       <div className="bg-white rounded-xl shadow-xs border border-slate-200 p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>

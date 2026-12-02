@@ -1,8 +1,11 @@
+import type { CalendarEvent } from '../types';
+
 export const activityKinds = ['工作', '運動', '調理', '外出', '生活・学習', 'その他'] as const;
 export const activityStatuses = ['下書き', '準備完了', '実施済み', '保管'] as const;
 export interface ActivityStep { id: string; title: string; minutes: number; support: string; stage?: string }
 export interface ActivityPreparation { id: string; name: string; quantity: string; owner: string; done: boolean }
 export interface ActivityContent {
+  calendarEventId?: string;
   goal: string; target: string; location: string; leader: string; startTime: string;
   considerations: string; safety: string; roles: string; reflection: string; nextTime: string;
   steps: ActivityStep[]; preparations: ActivityPreparation[];
@@ -42,9 +45,17 @@ export const activityTemplates: ActivityPlan[] = baseTemplates.map((t) => {
       preparations: t.preparations.map((name, i) => ({ id: `prep-${i}`, name, quantity: '', owner: '', done: false })) } };
 });
 export function copyActivity(source: ActivityPlan, asTemplate = false): ActivityPlan {
-  return { ...structuredClone(source), id: '', organizationId: '', revision: 0, updatedAt: '', date: asTemplate ? '' : japanToday(),
+  const copy = structuredClone(source);
+  delete copy.content.calendarEventId;
+  return { ...copy, id: '', organizationId: '', revision: 0, updatedAt: '', date: asTemplate ? '' : japanToday(),
     isTemplate: asTemplate, status: '下書き', title: `${source.title}${asTemplate ? '（ひな形）' : '（複製）'}`.slice(0, 160),
-    content: { ...structuredClone(source.content), reflection: '', nextTime: '', preparations: source.content.preparations.map((item) => ({ ...item, done: false })) } };
+    content: { ...copy.content, reflection: '', nextTime: '', preparations: copy.content.preparations.map((item) => ({ ...item, done: false })) } };
+}
+
+export function activityFromCalendar(event: CalendarEvent): ActivityPlan {
+  const draft = emptyActivity();
+  return { ...draft, title: event.title, date: event.date, kind: event.eventType === '外出' ? '外出' : draft.kind,
+    content: { ...draft.content, calendarEventId: event.id, location: event.location || '', startTime: event.allDay ? '' : event.startTime || '' } };
 }
 const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 export function validateActivity(plan: ActivityPlan): string[] {

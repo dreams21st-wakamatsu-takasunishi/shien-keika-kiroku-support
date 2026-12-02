@@ -28,6 +28,8 @@ import { TodayTransportOverview } from './TodayTransportOverview';
 
 import {OperationalPeriodStatus,useOperationalPeriod,type OperationalLoader} from './useOperationalPeriod';
 import {dayPeriod} from '../services/operationalPeriod';
+import {calendarDayAgenda} from '../utils/calendarWorkflow';
+import {CalendarDayAgenda} from './CalendarDayAgenda';
 type WorkView = 'placement' | 'transport';
 
 interface TodayWorkPanelProps {
@@ -36,6 +38,8 @@ interface TodayWorkPanelProps {
   initialView?: WorkView;
   staffScheduleItems: StaffScheduleItem[];
   calendarEvents: CalendarEvent[];
+  onOpenCalendarEvent?: (date: string, event: CalendarEvent) => void;
+  initialRunId?: string;
   attendanceRecords: AttendanceRecord[];
   vehicles: Vehicle[];
   transportRuns: TransportRun[];
@@ -57,6 +61,8 @@ export const TodayWorkPanel: React.FC<TodayWorkPanelProps> = ({
   initialView,
   staffScheduleItems,
   calendarEvents,
+  onOpenCalendarEvent,
+  initialRunId,
   attendanceRecords,
   vehicles,
   transportRuns,
@@ -116,6 +122,8 @@ export const TodayWorkPanel: React.FC<TodayWorkPanelProps> = ({
       </section>
 
       {!periodRead.ready ? <OperationalPeriodStatus {...periodRead}/> : <>
+      <CalendarDayAgenda date={selectedDate} events={calendarDayAgenda(calendarEvents, selectedDate)} staff={recorderProfiles}
+        onOpen={onOpenCalendarEvent && (event => onOpenCalendarEvent(selectedDate, event))} />
       {allWarnings.length > 0 && (
         <details className="rounded-2xl border border-amber-300 bg-amber-50 p-4">
           <summary className="cursor-pointer font-black text-amber-950">配置・配車の確認事項（{new Set(allWarnings).size}件）</summary>
@@ -134,7 +142,7 @@ export const TodayWorkPanel: React.FC<TodayWorkPanelProps> = ({
         </>
       )}
       {view === 'transport' && (
-        <TodayTransportOverview date={selectedDate} runs={transportRuns} locations={transportMapLocations} zones={transportAreaZones} routeSettings={transportRouteSettings} onOpenAssignment={onOpenAssignment ? runId => onOpenAssignment(selectedDate, runId) : undefined} />
+        <TodayTransportOverview date={selectedDate} runs={transportRuns} initialRunId={selectedDate===initialDate ? initialRunId : undefined} locations={transportMapLocations} zones={transportAreaZones} routeSettings={transportRouteSettings} onOpenAssignment={onOpenAssignment ? runId => onOpenAssignment(selectedDate, runId) : undefined} />
       )}
       </>}
     </div>

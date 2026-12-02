@@ -8,6 +8,10 @@ import { CalendarLabelsDialog } from './CalendarLabelsDialog';
 import { CalendarLabelPicker } from './CalendarLabelPicker';
 import { loadWorkCalendarLabels, saveWorkCalendarLabels } from '../services/dataService';
 import { calendarLabelFor, compareCalendarEvents, defaultWorkCalendarLabels, type WorkCalendarLabel, type WorkCalendarSort } from '../utils/workCalendar';
+import { calendarRunConflicts, calendarSetupNeeds, canCarryCalendarEvent, isCalendarStaffBusyEvent, workEventOccursOn as eventOccursOn } from '../utils/calendarWorkflow';
+import { dayPeriod } from '../services/operationalPeriod';
+import { OperationalPeriodStatus, useOperationalPeriod, type OperationalLoader } from './useOperationalPeriod';
+import { childCareTypes, VISITING_SERVICE } from '../utils/careServices';
 import type {
   CalendarEvent,
   CalendarEventType,
@@ -15,6 +19,7 @@ import type {
   CalendarVisibility,
   ChildProfile,
   RecorderProfile,
+  TransportRun,
 } from '../types';
 
 const EVENT_TYPES: CalendarEventType[] = [
@@ -40,6 +45,13 @@ interface CalendarPanelProps {
   onSave: (event: CalendarEvent, previous?: CalendarEvent) => Promise<void> | void;
   onImport?: (events: CalendarEvent[]) => Promise<number>;
   onDelete?: (eventId: string) => Promise<void> | void;
+  transportRuns?: TransportRun[];
+  onLoadOperationalPeriod?: OperationalLoader;
+  onOpenRun?: (date: string, runId: string) => void;
+  onOpenRelated?: (target: 'activity' | 'meeting' | 'visit', event: CalendarEvent) => void;
+  initialEventId?: string;
+  onConsumeInitialEvent?: () => void;
+  documentReview?: React.ReactNode;
 }
 
 export const CalendarPanel: React.FC<CalendarPanelProps> = ({
@@ -55,6 +67,7 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
   onSave,
   onImport,
   onDelete,
+  transportRuns, onLoadOperationalPeriod, onOpenRun, onOpenRelated, initialEventId, onConsumeInitialEvent, documentReview,
 }) => {
   const [view, setView] = useState<CalendarView>(() => window.matchMedia('(max-width: 767px)').matches ? 'day' : 'month');
   const [importOpen, setImportOpen] = useState(false);
@@ -99,6 +112,8 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
     .sort((left, right) => compareCalendarEvents(left, right, sort, labels, true)),
   [events, staffFilterIds, visibleDates, labelFilter, sort, labels]);
   const selectedDayEvents = eventsForDay(visibleEvents, selectedDate, sort, labels);
+  const needsSetup = visibleEvents.filter(event => calendarSetupNeeds(event).length
+    && visibleDates.some(date => eventOccursOn(event, date)));
   const periodLabel = view === 'month'
     ? `${selectedDate.slice(0, 4)}年${Number(selectedDate.slice(5, 7))}月`
     : view === 'week' ? `${formatCalendarDay(visibleDates[0])}〜${formatCalendarDay(visibleDates[6])}` : formatCalendarDay(selectedDate);
@@ -106,6 +121,17 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
     setError('');
     editingOriginal.current = event;
     setEditing(event);
+  };
+  useEffect(() => {
+    if (!initialEventId) return;
+    const found = events.find(event => event.id === initialEventId && BUSINESS_EVENT_TYPES.has(event.eventType));
+    if (found) openEvent(found);
+    onConsumeInitialEvent?.();
+  }, [initialEventId, events, onConsumeInitialEvent]);
+
+  const leaveFor = (action: () => void) => {
+    if (editing !== editingOriginal.current && !window.confirm('予定に未保存の変更があります。保存せず関連画面へ移動しますか？')) return;
+    action();
   };
 
   const openNew = (date = selectedDate) => {
@@ -212,6 +238,15 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
       </header>
 
       {importNotice && <p role="status" className="mx-4 mt-3 rounded-lg bg-teal-50 p-2 text-sm font-bold text-teal-900">{importNotice}</p>}
+      {needsSetup.length > 0 && <details className="mx-3 mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950">
+        <summary className="cursor-pointer text-sm font-bold">配置・配車の確認に必要な情報が未設定（{needsSetup.length}件）</summary>
+        <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto">{needsSetup.map(event => <li key={event.id}>
+          <button type="button" onClick={() => openEvent(event)} className="min-h-10 w-full rounded-lg px-2 text-left text-sm hover:bg-amber-100">
+            <strong>{event.date}　{event.title}</strong><span className="ml-2 text-xs">未設定：{calendarSetupNeeds(event).join('・')}</span>
+          </button>
+        </li>)}</ul>
+      </details>}
+      {documentReview}
       {view === 'month' ? (
         <div className="grid min-w-0 lg:grid-cols-[minmax(0,1fr)_minmax(15rem,26%)]">
           <MonthGrid dates={visibleDates} events={visibleEvents} labels={labels} showAll={monthShowAll} selectedDate={selectedDate} today={today} onSelectDate={onDateChange} onAddDate={canEdit ? openNew : undefined} onOpenDay={(date) => { onDateChange(date); setView('day'); }} onOpen={openEvent} />
@@ -253,6 +288,12 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
           onClose={() => !saving && setEditing(null)}
           onSave={handleSave}
           onDelete={handleDelete}
+          transportRuns={transportRuns}
+          onLoadOperationalPeriod={onLoadOperationalPeriod}
+          onOpenRun={onOpenRun && ((date, id) => leaveFor(() => onOpenRun(date, id)))}
+          onOpenRelated={onOpenRelated && editingOriginal.current && (target => leaveFor(() => onOpenRelated(target, editingOriginal.current!)))}
+          relatedEvent={editingOriginal.current}
+          selectedDate={selectedDate}
         />
       )}
     </section>
@@ -362,7 +403,8 @@ function DayAgenda({ date, events, labels, today, onOpen, onAdd }: { date: strin
   </section>;
 }
 
-function EventDialog({ event, onChange, recorderProfiles, childrenList, labels, selfRecorderId, saving, error, canEdit, canManage, existing, canDelete, onClose, onSave, onDelete }: {
+function EventDialog({ event, onChange, recorderProfiles, childrenList, labels, selfRecorderId, saving, error, canEdit, canManage, existing, canDelete, onClose, onSave, onDelete,
+  transportRuns, onLoadOperationalPeriod, onOpenRun, onOpenRelated, relatedEvent, selectedDate }: {
   event: CalendarEvent;
   onChange: (event: CalendarEvent) => void;
   recorderProfiles: RecorderProfile[];
@@ -378,14 +420,26 @@ function EventDialog({ event, onChange, recorderProfiles, childrenList, labels, 
   onClose: () => void;
   onSave: () => void;
   onDelete: () => void;
+  transportRuns?: TransportRun[];
+  onLoadOperationalPeriod?: OperationalLoader;
+  onOpenRun?: (date: string, runId: string) => void;
+  onOpenRelated?: (target: 'activity' | 'meeting' | 'visit') => void;
+  relatedEvent?: CalendarEvent;
+  selectedDate: string;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [endDateOpen, setEndDateOpen] = useState(Boolean(event.endDate));
   const [placeOpen, setPlaceOpen] = useState(false);
-  const [peopleOpen, setPeopleOpen] = useState(event.eventType === '職員休み');
+  const [peopleOpen, setPeopleOpen] = useState(event.eventType === '職員休み' || calendarSetupNeeds(event).includes('担当職員'));
   const [optionsOpen, setOptionsOpen] = useState(false);
   const update = <K extends keyof CalendarEvent>(key: K, value: CalendarEvent[K]) => onChange({ ...event, [key]: value });
+  const [checkDay, setCheckDay] = useState('');
+  const checkDate = checkDay || (eventOccursOn(event, selectedDate) ? selectedDate : event.date);
+  const setupNeeds = calendarSetupNeeds(event);
+  const read = useOperationalPeriod(onLoadOperationalPeriod,
+    transportRuns && isCalendarStaffBusyEvent(event) && event.recorderProfileIds.length && !setupNeeds.length && eventOccursOn(event, checkDate) ? dayPeriod(checkDate) : null, 'transport');
+  const conflicts = read.ready && transportRuns ? calendarRunConflicts(event, transportRuns, checkDate) : [];
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -486,6 +540,35 @@ function EventDialog({ event, onChange, recorderProfiles, childrenList, labels, 
             </fieldset>
           </EventDisclosure>
         </div>
+        {transportRuns && isCalendarStaffBusyEvent(event) && <section className="space-y-2 rounded-xl border border-slate-200 p-3" aria-label="配車との重複確認">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-black">配車との重複確認</h4>
+            {(event.endDate || event.recurrence !== 'なし') && <label className="text-xs font-bold">確認日 <input type="date" aria-label="配車の確認日" min={event.date} max={event.endDate || undefined} value={checkDate} onChange={e => setCheckDay(e.target.value)} className="rounded-lg border bg-white p-2"/></label>}
+          </div>
+          {setupNeeds.length ? <p className="text-xs text-amber-900">確認に必要な項目：{setupNeeds.join('・')}</p>
+            : !event.recorderProfileIds.length ? <p className="text-xs text-slate-600">担当職員を設定すると確認できます。</p>
+            : !eventOccursOn(event, checkDate) ? <p className="text-xs text-slate-600">この日には予定がありません。</p>
+            : !event.allDay && event.startTime && event.endTime && event.startTime >= event.endTime && !event.endDate ? <p className="text-xs text-amber-900">時間の前後関係を確認してください。</p>
+            : !read.ready ? <OperationalPeriodStatus {...read}/>
+            : conflicts.length ? <ul className="space-y-1 text-sm text-amber-950">{conflicts.map(({run, recorderIds}) => <li key={run.id} className="rounded-lg bg-amber-50 p-2">
+              <strong>{run.name}（{run.direction}）</strong>　{run.startTime}〜{run.endTime}<br/>
+              <span className="text-xs">重複：{recorderIds.map(id => recorderProfiles.find(p => p.id === id)?.displayName || '担当職員').join('・')}</span>
+              {onOpenRun && <button type="button" disabled={saving} className="ml-2 min-h-10 rounded border border-amber-400 bg-white px-2 font-bold" onClick={() => onOpenRun(checkDate, run.id)}>この便を開く</button>}
+            </li>)}</ul>
+            : <p className="text-xs text-slate-600">{checkDate}：対象の配車との重複は見つかりませんでした。</p>}
+        </section>}
+        {onOpenRelated && relatedEvent && (['事業所行事','外出','会議','保護者面談'].includes(relatedEvent.eventType)) && <section className="space-y-2 rounded-xl border border-teal-200 bg-teal-50 p-3">
+          <h4 className="text-sm font-black">関連する作業</h4>
+          <div className="flex flex-wrap gap-2">
+            {['事業所行事','外出'].includes(relatedEvent.eventType) && <button type="button" disabled={saving} className={toolbarButton} onClick={() => onOpenRelated('activity')}>活動・指導案を開く</button>}
+            {['会議','保護者面談'].includes(relatedEvent.eventType) && <button type="button" disabled={saving} className={toolbarButton} onClick={() => onOpenRelated('meeting')}>会議支援を開く</button>}
+            {relatedEvent.eventType === '外出' && childrenList.some(child => relatedEvent.childIds.includes(child.id) && childCareTypes(child).includes(VISITING_SERVICE))
+              && <button type="button" disabled={saving} className={toolbarButton} onClick={() => onOpenRelated('visit')}>訪問支援報告書を開く</button>}
+          </div>
+          <p className="text-xs text-slate-600">{canCarryCalendarEvent(relatedEvent)
+            ? '保存済みの単発予定を使います。ここでは関連書類を作成・確定しません。'
+            : '限定公開または繰り返しの予定は、関連画面だけを開きます。予定の情報は引き継ぎません。'}</p>
+        </section>}
       </div>
 
       <footer className="calendar-event-drawer-footer shrink-0 border-t border-slate-200 bg-white px-4 pt-3 sm:px-5">
@@ -535,18 +618,6 @@ function datesForView(view: CalendarView, selectedDate: string) {
     date.setDate(date.getDate() + index);
     return localDate(date);
   });
-}
-
-function eventOccursOn(event: CalendarEvent, date: string) {
-  if (event.recurrence === 'なし') return event.endDate
-    ? event.date <= date && event.endDate >= date
-    : event.date === date;
-  if (date < event.date || (event.endDate && date > event.endDate)) return false;
-  if (event.recurrence === '毎日') return true;
-  const start = new Date(`${event.date}T00:00:00`);
-  const target = new Date(`${date}T00:00:00`);
-  if (event.recurrence === '毎週') return start.getDay() === target.getDay();
-  return start.getDate() === target.getDate();
 }
 
 function eventOccursInRange(event: CalendarEvent, start: string, end: string) {

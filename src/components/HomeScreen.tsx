@@ -68,6 +68,8 @@ import { MonthlyTransportPlanner } from './MonthlyTransportPlanner';
 import { getLocalDateString } from '../utils/weekdays';
 import { AttendanceHomePanel } from './AttendanceHomePanel';
 import { CalendarPanel } from './CalendarPanel';
+import { CalendarDocumentReview, type CalendarDocumentTarget } from './CalendarDocumentReview';
+import { canManageChildDocuments } from '../utils/childDocuments';
 import { TransportPanel } from './TransportPanel';
 
 interface HomeScreenProps {
@@ -112,6 +114,8 @@ interface HomeScreenProps {
   canManageCalendar: boolean;
   canEditCalendar: boolean;
   canManageTransport: boolean;
+  onOpenCalendarRelated?: (target: 'activity' | 'meeting' | 'visit', event: CalendarEvent) => void;
+  onOpenDocumentReview?: (target: CalendarDocumentTarget) => void;
   onNavigate: (tab: ActiveTab) => void;
   onNewRecord: () => void;
   onManageRecordDrafts?:(date:string)=>void;
@@ -278,6 +282,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onDeleteTransportAreaZone,
   onSaveSchool,
   onUpdateTransportStatus,
+  onOpenCalendarRelated, onOpenDocumentReview,
 }) => {
   const [communicationView, setCommunicationViewState] = useState<CommunicationView>('announcements');
   const [morningPending,setMorningPending]=useState(false);
@@ -285,7 +290,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [todayWorkLaunch, setTodayWorkLaunch] = useState<{
     date: string;
     view: 'placement' | 'transport';
+    runId?: string;
   }>({ date: getLocalDateString(), view: 'placement' });
+  const [calendarEventToOpen, setCalendarEventToOpen] = useState<string>();
   const [dispatchDate, setDispatchDate] = useState(getLocalDateString());
   const dispatchRead=useOperationalPeriod(onLoadOperationalPeriod,activePanel==='dispatch'?dayPeriod(dispatchDate):null,'both');
   const [monthlyScheduleDate, setMonthlyScheduleDate] = useState(getLocalDateString());
@@ -333,7 +340,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const morningDailySummary = useMemo(() => {
     const work = attendanceRecords.filter((record) => record.date === today);
     const runs = transportRuns.filter((run) => run.date === today);
-    const events = calendarEvents.filter((event) => homeEventOccursOn(event, today));
     const servicePlans = dailyChildPlans.filter((plan) => plan.date === today);
     const absentStaff = work.filter((record) => ['欠勤', '有給', '公休', '特別休暇'].includes(record.status)).map((record) => record.recorderName);
     const absentChildren = servicePlans.filter((plan) => plan.attendancePlan === '欠席').map((plan) => childrenList.find((child) => child.id === plan.childId)?.name).filter(Boolean);
@@ -342,9 +348,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       `出勤予定 ${work.filter((record) => !['欠勤', '有給', '公休', '特別休暇'].includes(record.status)).length}名${absentStaff.length ? `／欠勤・休暇 ${absentStaff.join('、')}` : ''}`,
       `送迎 ${runs.length}便（${runs.map((run) => run.name).join('、') || 'なし'}）`,
       `追加利用 ${additionalChildren.length}名／欠席 ${absentChildren.length}名${absentChildren.length ? `（${absentChildren.join('、')}）` : ''}`,
-      `会議・研修・面談・行事 ${events.filter((event) => ['会議', '研修', '保護者面談', '学校行事', '事業所行事'].includes(event.eventType)).length}件`,
     ];
-  }, [attendanceRecords, calendarEvents, childrenList, dailyChildPlans, today, transportRuns]);
+  }, [attendanceRecords, childrenList, dailyChildPlans, today, transportRuns]);
   const correctionAnnouncements = useMemo<Announcement[]>(() => records
     .filter((record) => record.approvalStatus === '要修正')
     .map((record) => {
@@ -563,8 +568,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             onLoadOperationalPeriod={onLoadOperationalPeriod}
             initialDate={todayWorkLaunch.date}
             initialView={todayWorkLaunch.view}
+            initialRunId={todayWorkLaunch.runId}
             staffScheduleItems={staffScheduleItems}
             calendarEvents={calendarEvents}
+            onOpenCalendarEvent={(date, event) => {
+              setTodayWorkLaunch(current => ({ ...current, date }));
+              setCalendarEventToOpen(event.id);
+              setActivePanel('calendar');
+            }}
             dailyChildPlans={dailyChildPlans}
             attendanceRecords={attendanceRecords}
             vehicles={vehicles}
@@ -586,7 +597,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {activePanel === 'attendance' && <AttendanceHomePanel onLoadOperationalPeriod={onLoadOperationalPeriod} records={attendanceRecords} shiftTemplates={staffShiftTemplates} shiftRequests={staffShiftRequests} corrections={attendanceCorrections} recorderProfiles={recorderProfiles} activeRecorder={activeRecorder} canManageShifts={canManageShifts} canApproveCorrections={!organizationId || currentUser?.role === 'admin'} qrKioskEnabled={Boolean(organizationId)} calendarEvents={calendarEvents} childrenList={childrenList} dailyChildPlans={dailyChildPlans} dailyTransportRequirements={dailyTransportRequirements} transportRuns={transportRuns} onSaveRecord={onSaveAttendance} onSaveRecords={onSaveAttendanceRecords} onDeleteRecord={onDeleteAttendance} onSaveShiftRequest={onSaveStaffShiftRequest} onSaveShiftRequestDefaults={onSaveShiftRequestDefaults} onReviewShiftRequest={onReviewStaffShiftRequest} onDeleteShiftRequest={onDeleteReviewedStaffShiftRequest} onPunch={onPunchAttendance} onRequestCorrection={onRequestAttendanceCorrection} onReviewCorrection={onReviewAttendanceCorrection} />}
 
-        {activePanel === 'calendar' && <CalendarPanel organizationId={organizationId} selfRecorderId={activeRecorder?.id} events={calendarEvents} recorderProfiles={recorderProfiles} childrenList={childrenList} selectedDate={todayWorkLaunch.date} onDateChange={(date) => setTodayWorkLaunch((current) => ({ ...current, date }))} canEdit={canEditCalendar} canManage={canManageCalendar} onSave={onSaveCalendarEvent} onImport={onImportCalendarEvents} onDelete={onDeleteCalendarEvent} />}
+        {activePanel === 'calendar' && <CalendarPanel organizationId={organizationId} selfRecorderId={activeRecorder?.id} events={calendarEvents} recorderProfiles={recorderProfiles} childrenList={childrenList} selectedDate={todayWorkLaunch.date} onDateChange={(date) => setTodayWorkLaunch((current) => ({ ...current, date }))} canEdit={canEditCalendar} canManage={canManageCalendar} onSave={onSaveCalendarEvent} onImport={onImportCalendarEvents} onDelete={onDeleteCalendarEvent}
+          transportRuns={transportRuns} onLoadOperationalPeriod={onLoadOperationalPeriod} initialEventId={calendarEventToOpen} onConsumeInitialEvent={() => setCalendarEventToOpen(undefined)}
+          onOpenRun={(date, runId) => { setTodayWorkLaunch({date, view:'transport', runId}); setActivePanel('todayWork'); }}
+          onOpenRelated={onOpenCalendarRelated}
+          documentReview={canManageChildDocuments(currentUser) && currentUser && onOpenDocumentReview
+            ? <div key={currentUser.organizationId+':'+currentUser.id}><CalendarDocumentReview user={currentUser} childrenList={childrenList} month={todayWorkLaunch.date.slice(0,7)} onOpen={onOpenDocumentReview}/></div> : undefined}
+        />}
 
         {activePanel === 'monthlySchedule' && (
           <MonthlyTransportPlanner
@@ -686,6 +703,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   currentUser={currentUser}
                   canManageTemplates={canManageCommunications}
                   dailySummary={morningDailySummary}
+                  calendarEvents={calendarEvents}
                   onSave={onSaveMorningMeeting}
                   onSynced={onMorningMeetingSynced}
                   onDirtyChange={dirty=>{setMorningPending(dirty);onMorningDirtyChange?.(dirty);}}

@@ -93,6 +93,7 @@ interface Props {
   childrenList: ChildProfile[];
   user: UserProfile;
   initialChildId?: string;
+  initialDocumentTarget?: import('./CalendarDocumentReview').CalendarDocumentTarget;
   api?: ChildDocumentApi;
   onDirtyChange?: (dirty: boolean) => void;
 }
@@ -117,6 +118,7 @@ function DocumentWorkspace({
   childrenList,
   user,
   initialChildId,
+  initialDocumentTarget,
   api = childDocumentApi,
   onDirtyChange,
 }: Props) {
@@ -126,7 +128,7 @@ function DocumentWorkspace({
     [message, setMessage] = useState(""),
     [search, setSearch] = useState(""),
     [selected, setSelected] = useState(initialChildId || ""),
-    [asOf, setAsOf] = useState(today),
+    [asOf, setAsOf] = useState(() => initialDocumentTarget?.asOf || today()),
     [onlyMissing, setOnlyMissing] = useState(false),
     [filterType, setFilterType] = useState("all"),
     [serviceFilter, setServiceFilter] = useState<DocumentDisplayScope | "all">("all"),
@@ -183,9 +185,9 @@ function DocumentWorkspace({
   };
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => setAsOf(today()), 30000);
+    const timer = window.setInterval(() => { if (!initialDocumentTarget) setAsOf(today()); }, 30000);
     return () => clearInterval(timer);
-  }, [api]);
+  }, [api, initialDocumentTarget]);
   useEffect(() => {
     if (initialChildId) {
       setSelected(initialChildId);
@@ -290,6 +292,13 @@ function DocumentWorkspace({
     setExpandedTypes(previous=>({...previous,...Object.fromEntries(types.map(type=>[type,true]))}));
     window.requestAnimationFrame(()=>document.getElementById(slotKey?'document-slot-'+slotKey:'document-type-'+types[0])?.scrollIntoView({behavior:'smooth',block:'start'}));
   };
+  const calendarTargetOpened = useRef(false);
+  useEffect(() => {
+    if (calendarTargetOpened.current || !initialDocumentTarget || !data || child?.id !== initialDocumentTarget.childId || busy || dirtyCount) return;
+    calendarTargetOpened.current = true;
+    const slotKey = initialDocumentTarget.slotKey;
+    openDocumentTypes(initialDocumentTarget.types, slotKey && slots.some(slot => slot.key === slotKey) ? slotKey : undefined);
+  }, [initialDocumentTarget, data, child?.id, busy, dirtyCount]);
   const writeEntry = async (entry: DocumentEntryInput) => {
     if (!child || busy) throw Error("保存中です。しばらくお待ちください。");
     if (entry.type === "benefit" && [...dirtyRows.current].some(key => key !== "benefit|" + entry.cycleKey && key !== "additional")) {

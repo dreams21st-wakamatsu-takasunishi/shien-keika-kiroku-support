@@ -4,9 +4,9 @@ import type { TransportAreaZone, TransportDirection, TransportMapLocation, Trans
 import { DailyTransportMiniMap, type DailyTransportMiniMapPoint } from './DeferredTransportMaps';
 import { TransportScheduleBoard } from './TransportScheduleBoard';
 
-export function TodayTransportOverview({ date, runs, locations, zones, routeSettings, onOpenAssignment }: { date: string; runs: TransportRun[]; locations: TransportMapLocation[]; zones: TransportAreaZone[]; routeSettings: TransportRouteSettings; onOpenAssignment?: (runId: string) => void }) {
-  const [direction, setDirection] = useState<TransportDirection>('迎え');
-  const [selectedRunId, setSelectedRunId] = useState<string>();
+export function TodayTransportOverview({ date, runs, locations, zones, routeSettings, onOpenAssignment, initialRunId }: { date: string; runs: TransportRun[]; locations: TransportMapLocation[]; zones: TransportAreaZone[]; routeSettings: TransportRouteSettings; onOpenAssignment?: (runId: string) => void; initialRunId?: string }) {
+  const [direction, setDirection] = useState<TransportDirection>(() => runs.find(run => run.id === initialRunId && run.date === date)?.direction || '迎え');
+  const [selectedRunId, setSelectedRunId] = useState<string | undefined>(initialRunId);
   const [mapOpen, setMapOpen] = useState(false);
   const dayRuns = runs.filter((run) => run.date === date && run.direction === direction);
   const activeRunId = dayRuns.some((run) => run.id === selectedRunId) ? selectedRunId : dayRuns[0]?.id;

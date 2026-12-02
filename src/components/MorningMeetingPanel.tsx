@@ -11,11 +11,15 @@ import {createMorningMeetingRealtime} from '../services/morningMeetingRealtime';
 import {supabase} from '../lib/supabase';
 import {PreviousSupportRecap} from './PreviousSupportRecap';
 import {DeleteWorkspaceItem} from './WorkspaceLifecycle';
+import type { CalendarEvent } from '../types';
+import { calendarDayAgenda } from '../utils/calendarWorkflow';
+import { CalendarDayAgenda } from './CalendarDayAgenda';
 
 export interface MorningMeetingPanelProps {
  supportRecords?:SupportRecord[];childrenList?:ChildProfile[];records:MorningMeetingRecord[];
  templates:MorningMeetingTemplate[];confirmations:MorningMeetingConfirmation[];recorderProfiles:RecorderProfile[];
  organizationId?:string;activeRecorder?:RecorderProfile;currentUser?:UserProfile|null;canManageTemplates:boolean;dailySummary?:string[];
+ calendarEvents?:CalendarEvent[];
  onSave:(record:MorningMeetingRecord)=>Promise<MorningMeetingRecord|void>|MorningMeetingRecord|void;
  onSynced?:(record:MorningMeetingRecord)=>void;onDirtyChange?:(dirty:boolean)=>void;
  realtimeClient?:SupabaseClient;
@@ -41,6 +45,7 @@ export function MorningMeetingPanel(props:MorningMeetingPanelProps){
 }
 
 function MorningSectionEditor(props:MorningMeetingPanelProps&{date:string;onDirty:(dirty:boolean)=>void}){
+ const [selectedCalendarIds,setSelectedCalendarIds]=useState<string[]>([]);
  const initial=props.records.find(r=>r.date===props.date);
  const [state,setState]=useState(()=>createMorningState(initial)),stateRef=useRef(state);
  const [initialReady,setInitialReady]=useState(!props.organizationId||Boolean(initial));
@@ -191,7 +196,20 @@ function MorningSectionEditor(props:MorningMeetingPanelProps&{date:string;onDirt
     {state.record&&!state.record.sectionDocument&&state.record.content&&<p className="mt-3 rounded-lg bg-sky-50 p-3 text-xs text-sky-900">既存の本文は「自由記入・既存の本文」にそのまま残しています。勝手に分解・書き換えは行いません。</p>}
    </div>
   </div>
-  <details className="mt-4 rounded-xl border border-slate-200 p-3"><summary className="cursor-pointer py-2 text-sm font-bold">参照：本日の業務・前回の支援内容</summary><div className="mt-3 space-y-4"><div className="grid gap-2 sm:grid-cols-2">{props.dailySummary?.map(line=><p key={line} className="rounded-lg bg-teal-50 p-3 text-sm">{line}</p>)}</div><PreviousSupportRecap meetingDate={props.date} childrenList={props.childrenList||[]} records={props.supportRecords||[]}/></div></details>
+  <details className="mt-4 rounded-xl border border-slate-200 p-3"><summary className="cursor-pointer py-2 text-sm font-bold">参照：当日の業務・前回の支援内容</summary><div className="mt-3 space-y-4">
+   {props.date===getLocalDateString()&&<div className="grid gap-2 sm:grid-cols-3">{props.dailySummary?.map(line=><p key={line} className="rounded-lg bg-teal-50 p-3 text-sm">{line}</p>)}</div>}
+   {props.calendarEvents&&<CalendarDayAgenda date={props.date} events={calendarDayAgenda(props.calendarEvents,props.date)} staff={props.recorderProfiles} append={{
+     selected:selectedCalendarIds, disabled:blocked||Boolean(state.conflicts.plan),
+     onToggle:id=>setSelectedCalendarIds(ids=>ids.includes(id)?ids.filter(x=>x!==id):[...ids,id]),
+     onAppend:lines=>{
+       const previous=visibleMorningDocument(stateRef.current).plan;
+       const next=[previous,...lines.filter(line=>!previous.split('\n').includes(line))].filter(Boolean).join('\n');
+       if(next.length>20000){setError('追記後の予定欄が20,000文字を超えます。件数を減らしてください。');return;}
+       if(next!==previous)change('plan',next);
+       setActive('plan');setMode('input');setSelectedCalendarIds([]);setMessage(next===previous?'選んだ予定は予定欄に記載済みです。':'予定欄に追記しました。');
+     },
+   }} />}
+   <PreviousSupportRecap meetingDate={props.date} childrenList={props.childrenList||[]} records={props.supportRecords||[]}/></div></details>
   <details className="mt-3 rounded-xl border border-slate-200 p-3"><summary className="cursor-pointer py-2 text-sm font-bold">入力準備・テンプレート</summary>
    <div className="mt-3 flex flex-wrap gap-2"><select aria-label="朝礼テンプレート" value={templateId} onChange={e=>setTemplateId(e.target.value)} className="min-h-11 max-w-full rounded-xl border px-3"><option value="">テンプレートを選択</option>{props.templates.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select><button type="button" disabled={!templateId||blocked} onClick={templateApply} className={button}>自由記入欄へ適用</button>
    {props.canManageTemplates&&<><button type="button" disabled={otherBusy||!templateId} onClick={templateEdit} className={button}>選択したテンプレートを編集</button><button type="button" disabled={otherBusy||!templateId} onClick={()=>{if(window.confirm('この朝礼テンプレートを削除しますか？'))void Promise.resolve(props.onArchiveTemplate(templateId)).catch(()=>setError('テンプレートを削除できませんでした。'));}} className={button}><Trash2 className="mr-1 inline h-4 w-4"/>テンプレート削除</button></>}</div>

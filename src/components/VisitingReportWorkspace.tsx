@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Eye, FileText, Plus, Printer, Save, Trash2 } from 'lucide-react';
-import type { ChildProfile, UserProfile } from '../types';
+import type { CalendarEvent, ChildProfile, UserProfile } from '../types';
 import { VISIT_REPORT_PAGE_SIZE, visitingReportApi, type VisitingReportApi } from '../services/visitingSupportReportService';
 import { hasVisitActivity, MAX_VISIT_ACTIVITIES, newVisitActivity, newVisitReport, sortedVisitActivityEntries,
   validateVisitReport, visitingReportChildren, visitReportPrintDate,
@@ -65,14 +65,20 @@ function messageFor(error: unknown, fallback: string) {
   return fallback;
 }
 
-export function VisitingReportWorkspace({ user, childrenList, onDirtyChange, api = visitingReportApi }: {
+export function VisitingReportWorkspace({ user, childrenList, onDirtyChange, api = visitingReportApi, calendarEvent }: {
   user: Pick<UserProfile, 'organizationId' | 'displayName'> & Partial<Pick<UserProfile, 'role'>>;
   childrenList: ChildProfile[];
   onDirtyChange: (dirty: boolean) => void;
   api?: VisitingReportApi;
+  calendarEvent?: CalendarEvent;
 }) {
   const eligible = visitingReportChildren(childrenList);
-  const [selectedId, setSelectedId] = useState(eligible.length === 1 ? eligible[0].id : '');
+  const source = calendarEvent?.visibility === '全体' && calendarEvent.eventType === '外出' ? calendarEvent : undefined;
+  const linkedChildren = source ? eligible.filter(item => source.childIds.includes(item.id)) : [];
+  const [selectedId, setSelectedId] = useState(() => {
+    const candidates = source ? linkedChildren : eligible;
+    return candidates.length === 1 ? candidates[0].id : '';
+  });
   const child = eligible.find(item => item.id === selectedId);
   const childId = child?.id ?? '';
   const [page, setPage] = useState(0);
@@ -164,7 +170,12 @@ export function VisitingReportWorkspace({ user, childrenList, onDirtyChange, api
   function createReport() {
     if (!child || !safeToLeave()) return;
     const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format();
-    reset(newVisitReport(child, user.displayName, today, crypto.randomUUID()));
+    const draft = newVisitReport(child, user.displayName, today, crypto.randomUUID());
+    if (source?.childIds.includes(child.id)) {
+      reset(null);
+      setReport({ ...draft, visit_date: source.date, destination: source.location?.trim() || draft.destination });
+      setNotice('訪問日・訪問先を予定から引き継ぎました。実際の訪問内容を入力してから保存してください。');
+    } else reset(draft);
   }
   function update(value: Partial<VisitReport>) {
     setReport(previous => previous && ({ ...previous, ...value }));
@@ -220,6 +231,7 @@ export function VisitingReportWorkspace({ user, childrenList, onDirtyChange, api
     <div className={sectionClass}>
       <h2 id="visiting-report-heading" className="flex items-center gap-2 text-lg font-black"><FileText size={20}/> 訪問支援報告書</h2>
       <p className="text-sm text-slate-600">保育所等訪問支援の報告書を児童ごとに作成します。入力した内容は見本の様式で確認・印刷できます。</p>
+      {source && <p className="text-xs text-teal-800">業務カレンダー：{source.date}　{source.title}。複数児童の予定は、対象を1名ずつ選んでください。</p>}
       {user.role && user.role !== 'manager' && user.role !== 'admin' && <p className="text-xs text-slate-600">この画面の保存済み一覧には、自分が作成した報告書が表示されます。</p>}
       {eligible.length ? <div className="flex flex-wrap items-end gap-2">
         <div className="w-full max-w-md flex-1 basis-48"><Field label="対象児童">
@@ -228,7 +240,7 @@ export function VisitingReportWorkspace({ user, childrenList, onDirtyChange, api
             {eligible.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </Field></div>
-        <button type="button" className={primaryClass} disabled={!child || saving || opening} onClick={createReport}><Plus size={16}/> 新しい報告書</button>
+        <button type="button" className={primaryClass} disabled={!child || saving || opening} onClick={createReport}><Plus size={16}/> {source && child && source.childIds.includes(child.id) ? '予定を引き継いで報告書の下書きを開く' : '新しい報告書'}</button>
       </div> : <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">訪問支援を利用する児童が登録されていません。児童情報でサービスを設定してください。</p>}
       {child && <details className="rounded-lg border border-slate-200 p-3" open={!activeReport || undefined}>
         <summary className="cursor-pointer text-sm font-bold">保存済みの報告書</summary>
