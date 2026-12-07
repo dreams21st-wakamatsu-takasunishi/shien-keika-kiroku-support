@@ -35,6 +35,7 @@ interface AttendancePanelProps {
   canApproveCorrections: boolean;
   canManageShifts: boolean;
   qrKioskEnabled: boolean;
+  canRegisterQrDevice?: boolean;
   onSaveRecord: (record: AttendanceRecord) => Promise<void> | void;
   onSaveRecords: (records: AttendanceRecord[]) => Promise<void> | void;
   onPunch: (recorder: RecorderProfile, pin: string, action: PunchAction) => Promise<void> | void;
@@ -71,6 +72,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
   canApproveCorrections,
   canManageShifts,
   qrKioskEnabled,
+  canRegisterQrDevice = false,
   onSaveRecord,
   onSaveRecords,
   onPunch,
@@ -250,7 +252,7 @@ export const AttendancePanel: React.FC<AttendancePanelProps> = ({
             <p className="mt-1 text-xs text-slate-500">本人の職員アカウントと個人PINで打刻します。休憩開始・終了の個別打刻は使用しません。</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <AttendanceQrKiosk enabled={qrKioskEnabled} canRegister={canManage} />
+            <AttendanceQrKiosk enabled={qrKioskEnabled} canRegister={canRegisterQrDevice} />
             <button type="button" onClick={exportCsv} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-300 px-3 text-sm font-bold text-slate-700">
               <Download className="h-4 w-4" />{monthPrefix} CSV
             </button>

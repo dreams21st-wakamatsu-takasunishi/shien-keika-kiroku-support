@@ -1421,10 +1421,10 @@ export async function confirmAttendanceBreak(record:AttendanceRecord, minutes:nu
  return mapAttendanceRecord(Array.isArray(data)?data[0]:data,new Map([[record.recorderProfileId,record.recorderName]]));
 }
 
-export async function registerAttendanceKioskDevice() {
+export async function registerAttendanceKioskDevice(label = getAccessDeviceLabel()) {
   const { data, error } = await assertSupabase().rpc('register_attendance_kiosk_device', {
     p_device_token: getAccessDeviceToken(),
-    p_label: getAccessDeviceLabel(),
+    p_label: label.trim(),
     p_platform: getAccessDevicePlatform(),
   });
   if (error) throw error;

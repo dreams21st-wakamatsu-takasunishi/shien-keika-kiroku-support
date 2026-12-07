@@ -28,6 +28,7 @@ interface AttendanceHomePanelProps {
   canManageShifts: boolean;
   canApproveCorrections: boolean;
   qrKioskEnabled: boolean;
+  canRegisterQrDevice?: boolean;
   calendarEvents: CalendarEvent[];
   childrenList: ChildProfile[];
   dailyChildPlans: DailyChildPlan[];
@@ -50,7 +51,7 @@ const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
 export const AttendanceHomePanel: React.FC<AttendanceHomePanelProps> = ({
   onLoadOperationalPeriod,
   records, shiftTemplates, shiftRequests, corrections, recorderProfiles, activeRecorder,
-  canManageShifts, canApproveCorrections, qrKioskEnabled, calendarEvents, childrenList,
+  canManageShifts, canApproveCorrections, qrKioskEnabled, canRegisterQrDevice, calendarEvents, childrenList,
   dailyChildPlans, dailyTransportRequirements, transportRuns, onSaveRecord, onSaveRecords, onDeleteRecord,
   onSaveShiftRequest, onSaveShiftRequestDefaults, onReviewShiftRequest, onDeleteShiftRequest, onPunch,
   onRequestCorrection, onReviewCorrection,
@@ -168,7 +169,7 @@ export const AttendanceHomePanel: React.FC<AttendanceHomePanelProps> = ({
       <StaffShiftManager onLoadOperationalPeriod={onLoadOperationalPeriod} templates={shiftTemplates} records={records} shiftRequests={shiftRequests} recorderProfiles={recorderProfiles} selectedDate={selectedDate} calendarEvents={calendarEvents} childrenList={childrenList} dailyChildPlans={dailyChildPlans} dailyTransportRequirements={dailyTransportRequirements} transportRuns={transportRuns} onSaveRecords={onSaveRecords} onDeleteRecord={onDeleteRecord} onReviewShiftRequest={onReviewShiftRequest} onDeleteShiftRequest={onDeleteShiftRequest} />
     </div>}
 
-    {activeTab === 'attendance' && (!periodRead.ready?<OperationalPeriodStatus {...periodRead}/>:<section className="rounded-2xl border border-slate-200 bg-slate-50 p-3"><h3 className="mb-3 flex items-center gap-2 font-black text-slate-900"><Clock3 className="h-5 w-5 text-teal-600" />出退勤・勤務実績</h3><AttendancePanel records={records} shiftTemplates={shiftTemplates} corrections={corrections} recorderProfiles={recorderProfiles} selectedDate={selectedDate} activeRecorder={activeRecorder} canManage={canManageShifts} canApproveCorrections={canApproveCorrections} canManageShifts={canManageShifts} qrKioskEnabled={qrKioskEnabled} showShiftManager={false} onSaveRecord={onSaveRecord} onSaveRecords={onSaveRecords} onPunch={onPunch} onRequestCorrection={onRequestCorrection} onReviewCorrection={onReviewCorrection} /></section>)}
+    {activeTab === 'attendance' && (!periodRead.ready?<OperationalPeriodStatus {...periodRead}/>:<section className="rounded-2xl border border-slate-200 bg-slate-50 p-3"><h3 className="mb-3 flex items-center gap-2 font-black text-slate-900"><Clock3 className="h-5 w-5 text-teal-600" />出退勤・勤務実績</h3><AttendancePanel records={records} shiftTemplates={shiftTemplates} corrections={corrections} recorderProfiles={recorderProfiles} selectedDate={selectedDate} activeRecorder={activeRecorder} canManage={canManageShifts} canApproveCorrections={canApproveCorrections} canManageShifts={canManageShifts} qrKioskEnabled={qrKioskEnabled} canRegisterQrDevice={canRegisterQrDevice} showShiftManager={false} onSaveRecord={onSaveRecord} onSaveRecords={onSaveRecords} onPunch={onPunch} onRequestCorrection={onRequestCorrection} onReviewCorrection={onReviewCorrection} /></section>)}
   </div>;
 };
 

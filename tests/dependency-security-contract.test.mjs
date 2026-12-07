@@ -7,11 +7,11 @@ const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8'
 
 test('PDF sanitizer stays above the patched DOMPurify security floor', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.overrides.dompurify, '^3.4.16');
+  assert.equal(pkg.overrides.dompurify, '^3.5.0');
   const lock = JSON.parse(read('package-lock.json'));
   const sanitizer = lock.packages['node_modules/dompurify'];
-  const [major, minor, patch] = sanitizer.version.split('.').map(Number);
-  assert.ok(major > 3 || major === 3 && (minor > 4 || minor === 4 && patch >= 16));
+  const [major, minor] = sanitizer.version.split('.').map(Number);
+  assert.ok(major > 3 || major === 3 && minor >= 5);
   assert.ok(sanitizer.integrity.startsWith('sha512-'));
   assert.equal(pkg.overrides['source-map-js'], '^1.2.2');
   assert.equal(pkg.devDependencies.vite, '^6.4.5');

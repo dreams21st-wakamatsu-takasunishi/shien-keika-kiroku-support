@@ -4,6 +4,8 @@ import { supabase } from '../lib/supabase';
 import type { UserProfile } from '../types';
 import { getAccessDeviceToken } from '../utils/accessDevice';
 import {FacilityLoginSettings} from './FacilityLoginSettings';
+import { FacilityDeviceSetup } from './FacilityDeviceSetup';
+import { isFacilitySetupManager } from '../utils/deviceSetup';
 
 interface DevicePolicy {
   deviceApprovalEnabled: boolean;
@@ -73,6 +75,13 @@ export const StaffDeviceManager: React.FC<{ currentUser: UserProfile }> = ({ cur
   const refresh = async () => {
     if (!supabase) return;
     setLoading(true);
+    let token: string;
+    try { token = getAccessDeviceToken(); }
+    catch (error) {
+      setMessage(error instanceof Error ? error.message : '端末の情報を読み込めませんでした。');
+      setLoading(false);
+      return;
+    }
     const [organizationResult, devicesResult, currentDeviceResult] = await Promise.all([
       supabase
         .from('organizations')
@@ -85,7 +94,7 @@ export const StaffDeviceManager: React.FC<{ currentUser: UserProfile }> = ({ cur
         .eq('organization_id', currentUser.organizationId)
         .order('requested_at', { ascending: false }),
       supabase.rpc('current_organization_device_id', {
-        p_device_token: getAccessDeviceToken(),
+        p_device_token: token,
       }),
     ]);
     if (organizationResult.error) {
@@ -208,6 +217,7 @@ export const StaffDeviceManager: React.FC<{ currentUser: UserProfile }> = ({ cur
 
   return (
     <div className="space-y-4">
+      {isFacilitySetupManager(currentUser.role) && <FacilityDeviceSetup onRegistered={() => void refresh()} />}
       {currentUser.role==='admin'&&<div key={currentUser.organizationId}><FacilityLoginSettings organizationId={currentUser.organizationId}/></div>}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -295,7 +305,7 @@ export const StaffDeviceManager: React.FC<{ currentUser: UserProfile }> = ({ cur
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 p-4">
           <div>
             <h3 className="text-sm font-black text-slate-900">登録端末</h3>
-            <p className="mt-1 text-[11px] text-slate-500">物理端末ごとに1件だけ登録します。承認待ち {pendingCount}件・全{devices.length}件</p>
+            <p className="mt-1 text-[11px] text-slate-500">登録はブラウザー・開き方ごとです。承認待ち {pendingCount}件・全{devices.length}件</p>
             {!loading && (
               <p className={`mt-2 inline-flex rounded-full px-2.5 py-1 text-[10px] font-black ${currentDeviceId ? 'bg-sky-100 text-sky-800' : 'bg-slate-100 text-slate-600'}`}>
                 {currentDeviceId ? '青枠の「この端末」が現在使用中です' : '現在の端末は、この一覧には登録されていません'}
@@ -311,7 +321,7 @@ export const StaffDeviceManager: React.FC<{ currentUser: UserProfile }> = ({ cur
           <p className="p-6 text-center text-xs leading-relaxed text-slate-500">職員IDでログインすると、使用端末がここに登録されます。</p>
         ) : (
           <div className="divide-y divide-slate-100">
-            {devices.map((device) => (
+            {[...devices].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending')).map((device) => (
               <div key={device.id} className={`grid gap-3 p-4 lg:grid-cols-[1.3fr_1fr_auto] lg:items-center ${currentDeviceId === device.id ? 'bg-sky-50/80 ring-2 ring-inset ring-sky-300' : ''}`}>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
