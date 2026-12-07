@@ -41,6 +41,13 @@ test('local summaries stay inside the exact organization and login storage scope
  const storage=new MemoryStorage();storage.setItem(prefix+'record-a',JSON.stringify(payload('a')));storage.setItem('support-record-draft-v2:local:other:record-b',JSON.stringify(payload('b')));storage.setItem(prefix+'record-edit-x',JSON.stringify(payload('x')));storage.setItem(prefix+'record-broken','{');
  assert.deepEqual(localInputDrafts(storage,undefined,'user').map(row=>row.selectedChildIds),[['a']]);
 });
+test('a superseded local copy remains intact without appearing as a second editable draft',()=>{
+ const storage=new MemoryStorage();
+ storage.setItem(prefix+'record-a',JSON.stringify({...payload('a'),__recoveredAs:'record-new'}));
+ storage.setItem(prefix+'record-new',JSON.stringify(payload('a')));
+ assert.deepEqual(localInputDrafts(storage,undefined,'user').map(draft=>draft.draftKey),['record-new']);
+ assert.deepEqual(JSON.parse(storage.getItem(prefix+'record-a')!).childDrafts,payload('a').childDrafts);
+});
 test('explicit local merge retains every child answer, format, cursor and target order',()=>{
  const storage=new MemoryStorage();storage.setItem(prefix+'record-a',JSON.stringify(payload('a')));storage.setItem(prefix+'record-b',JSON.stringify(payload('b')));
  mergeLocalInputDrafts(storage,undefined,identity,date,['record-a','record-b'],'record-b');const result=JSON.parse(storage.getItem(prefix+'record-b')!);

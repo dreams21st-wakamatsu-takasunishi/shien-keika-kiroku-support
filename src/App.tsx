@@ -2588,7 +2588,7 @@ export default function App() {
         )}
         {activeTab === 'form' && (
           <RecordForm
-            key={`${currentRecord?.id || activeDraftKey}-${formSessionId}`}
+            key={`${organizationId || 'local'}:${auth.profile?.id || 'local'}:${formSessionId}`}
             templates={templates}
             childrenList={childrenList}
             dailyChildPlans={dailyChildPlans}
@@ -2604,6 +2604,13 @@ export default function App() {
             entryRequest={recordEntrySignal}
             entryManagerOpen={Boolean(recordEntry.dialog)||recordEntry.busy}
             onManageOwnDrafts={date=>recordEntry.request({date,manage:true})}
+            onRecoveredDraft={newKey=>{
+              if(workspaceScopeRef.current!==workspaceScope)return;
+              // Recovery replaces the draft key in the same editor after the
+              // server copy is verified. Ordinary navigation changes the session ID.
+              setRecordEntrySignal(null);
+              setActiveDraftKey(newKey);
+            }}
             prepareUserSwitchRef={prepareUserSwitchRef}
             initialStepId={correctionTarget?.stepId}
             resolvedIssueId={correctionTarget?.issueId}

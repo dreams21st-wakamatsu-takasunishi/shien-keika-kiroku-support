@@ -36,6 +36,7 @@ export function localInputDrafts(storage:Pick<Storage,'length'|'key'|'getItem'>,
   try{const payload=JSON.parse(storage.getItem(key)||'null'),draftKey=key.slice(prefix.length);
    if(!payload||!isInputDraftKey(draftKey)||!Array.isArray(payload.selectedChildIds)||!payload.selectedChildIds.every((id:unknown)=>typeof id==='string'&&id.length>0)||typeof payload.date!=='string'
     ||(payload.recorderId!=null&&typeof payload.recorderId!=='string')||(payload.updatedAt!=null&&typeof payload.updatedAt!=='string')||(payload.selectedTemplateId!=null&&typeof payload.selectedTemplateId!=='string'))continue;
+   if(typeof payload.__recoveredAs==='string'&&payload.__recoveredAs!==draftKey&&isInputDraftKey(payload.__recoveredAs))continue;
    result.push({draftKey,userId,revision:0,selectedChildIds:payload.selectedChildIds,date:payload.date,recorderId:payload.recorderId||undefined,recorderName:payload.recorderName,selectedTemplateId:payload.selectedTemplateId,currentStepIndex:payload.currentStepIndex||0,updatedAt:payload.updatedAt||''});
   }catch{/* Invalid local data cannot create or redirect an entry. */}
  }

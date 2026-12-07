@@ -1,7 +1,7 @@
 import { ManualLinks } from './ManualLinks';
 import { ChildIndividualSupportBadge } from './ChildIndividualSupportBadge';
 import { measureOperation } from '../services/performanceMetrics';
-import type {RecordEntrySignal} from '../utils/recordEntry';
+import {isInputDraftKey,type RecordEntrySignal} from '../utils/recordEntry';
 import type {PrepareUserSwitch} from '../utils/userSwitch';
 import {getLocalDateString} from '../utils/weekdays';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -105,7 +105,7 @@ import {
   normalizeHomeworkDetails,
 } from '../utils/homeworkField';
 import { getCurrentDraftCycleKey } from '../utils/draftExpiry';
-import { reconcileRecordDraft, sameDraftContent, withoutDraftSyncMetadata, type SharedDraftBase } from '../utils/recordDraftSync';
+import { reconcileRecordDraft, recoverMissingRecordDraft, sameDraftContent, savePreferredRecordDraft, sharedDraftFailure, withoutDraftSyncMetadata, type SharedDraftBase } from '../utils/recordDraftSync';
 import { createRecordDraftKey, getDeviceId } from '../utils/deviceId';
 import {
   isStructuredWeekdayTemplate,
@@ -146,6 +146,7 @@ interface RecordFormProps {
   entryRequest?:RecordEntrySignal|null;
   entryManagerOpen?:boolean;
   onManageOwnDrafts?:(date:string)=>Promise<void>;
+  onRecoveredDraft?: (draftKey: string) => void;
   prepareUserSwitchRef?:React.MutableRefObject<PrepareUserSwitch|null>;
   initialStepId?: string;
   resolvedIssueId?: string;
@@ -1856,6 +1857,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
   entryRequest,
   entryManagerOpen=false,
   onManageOwnDrafts,
+  onRecoveredDraft,
   prepareUserSwitchRef,
   initialStepId,
   resolvedIssueId,
@@ -1891,16 +1893,17 @@ export const RecordForm: React.FC<RecordFormProps> = ({
     : initialRecord
       ? storedTemplate
       : UNIFIED_TEMPLATE;
-  const draftKey = useRef(
+  const fallbackDraftKey = useRef(
     requestedDraftKey
       || (initialRecord ? `record-edit-${initialRecord.id}` : createRecordDraftKey())
   ).current;
+  const draftKey = requestedDraftKey || fallbackDraftKey;
   const storageKey = `support-record-draft-v2:${organizationId || 'local'}:${userId || 'local'}:${draftKey}`;
   const sharedDraftBase = useRef<SharedDraftBase<WizardDraft> | null>(null);
-  const writeLocalDraft = (payload: WizardDraft, remoteConfirmed = false) => {
+  const writeLocalDraft = (payload: WizardDraft, remoteConfirmed = false, key = storageKey) => {
     try {
-      if (allowLocalSensitiveStorage) localStorage.setItem(storageKey, JSON.stringify({ ...payload, __cloudSync: sharedDraftBase.current }));
-      else if (remoteConfirmed) localStorage.removeItem(storageKey);
+      if (allowLocalSensitiveStorage) localStorage.setItem(key, JSON.stringify({ ...payload, __cloudSync: sharedDraftBase.current }));
+      else if (remoteConfirmed) localStorage.removeItem(key);
       return true;
     } catch {
       return false;
@@ -2031,6 +2034,14 @@ export const RecordForm: React.FC<RecordFormProps> = ({
   const requestDraftSync = useRef<(() => Promise<void>) | null>(null);
   const [draftSyncing, setDraftSyncing] = useState(false);
   const [draftSyncError, setDraftSyncError] = useState<string | null>(null);
+  const [draftSyncNotice, setDraftSyncNotice] = useState<string | null>(null);
+  const [sharedDraftMissing, setSharedDraftMissing] = useState(false);
+  const recoveryAttempt = useRef<{ sourceKey: string; targetKey: string } | null>(null);
+  const recoveryMount = useRef(false);
+  useEffect(() => {
+    recoveryMount.current = true;
+    return () => { recoveryMount.current = false; };
+  }, []);
   const [draftReady, setDraftReady] = useState(!organizationId || !userId);
   const [draftStatus, setDraftStatus] = useState<'restored' | 'saving' | 'saved' | 'deleted' | 'conflict' | 'locked' | 'taken-over' | 'error' | null>(null);
   const [draftSaveError, setDraftSaveError] = useState<string | null>(null);
@@ -2251,11 +2262,17 @@ export const RecordForm: React.FC<RecordFormProps> = ({
     sharedDraftBase.current = { revision: saved.revision, payload: { ...withoutDraftSyncMetadata(payload), updatedAt: saved.updatedAt } };
     remoteRevision.current = saved.revision;
   }
+  function markSharedDraftMissing() {
+    syncConflict.current = true;
+    setSharedDraftMissing(true); setDraftStatus('conflict'); setDraftSyncNotice(null);
+    setDraftSyncError('共有下書きが見つかりません。画面の入力は保持しています。保存済みや担当変更の状態を確認してください。');
+  }
   function applyRemoteDraft(remote: NonNullable<Awaited<ReturnType<typeof loadRecordDraft>>>) {
     const restored = normalizeWizardDraft(remote.payload);
     if (!restored) throw Error('別端末の下書きを読み込めませんでした。入力内容は保持しています。');
     const base = sharedDraftBase.current;
     if (base && remote.revision < base.revision) return true;
+    setSharedDraftMissing(false);
     if (base && remote.revision === base.revision && sameDraftContent(base.payload, restored)) {
       // A failed/offline save may have exhausted its retry timer. Reconnection
       // must resume dirty input even when the other device made no changes.
@@ -2263,13 +2280,14 @@ export const RecordForm: React.FC<RecordFormProps> = ({
         setDraftRetryToken(value => value + 1);
         setDraftStatus('saving');
       }
+      syncConflict.current = false;
       setDraftStatus(previous => previous === 'conflict' ? (sameDraftContent(currentWizard.current, restored) ? 'restored' : 'saving') : previous);
       setDraftSyncError(null); return true;
     }
     const result = reconcileRecordDraft(base?.payload || null, currentWizard.current, restored);
     if (result.conflicts.length) {
       syncConflict.current = true;
-      setDraftStatus('conflict'); setDraftSyncError(null);
+      setDraftStatus('conflict'); setDraftSyncError(null); setDraftSyncNotice(null);
       return false;
     }
     acknowledgeDraft(restored, remote);
@@ -2291,7 +2309,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
       .then((remote) => {
         if (!alive) return;
         if (!remote) {
-          if (!readOnly && sharedDraftBase.current) { syncConflict.current = true;setDraftStatus('conflict');setDraftSyncError('共有下書きが見つかりません。この端末の入力は保持しています。記録状況から保存済み・担当変更の状態を確認してください。'); }
+          if (!readOnly && sharedDraftBase.current) markSharedDraftMissing();
           return;
         }
         const restored = normalizeWizardDraft(remote.payload);
@@ -2508,16 +2526,9 @@ export const RecordForm: React.FC<RecordFormProps> = ({
             onDraftChanged?.();
           } catch (error) {
             if (cancelled) return;
-            const message = error instanceof Error ? error.message : String((error as { message?: unknown })?.message || error);
-            const knownStatus = message.includes('DRAFT_CHILD_LOCKED')
-              ? 'locked' as const
-              : message.includes('DRAFT_TAKEN_OVER') || message.includes('DRAFT_OWNED_BY_ANOTHER_RECORDER')
-                ? 'taken-over' as const
-                : message.includes('DRAFT_CONFLICT')
-                  ? 'conflict' as const
-                  : null;
-            if (knownStatus) {
-              setDraftSaveError(null);
+            const knownStatus = sharedDraftFailure(error);
+            if (knownStatus === 'locked' || knownStatus === 'taken-over' || knownStatus === 'conflict') {
+              setDraftSaveError(null); setDraftSyncNotice(null);
               setDraftStatus(knownStatus);
               if (knownStatus === 'conflict') void requestDraftSync.current?.();
               return;
@@ -2559,7 +2570,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
           const remote = await loadRecordDraft(organizationId, draftKey);
           if (!alive || syncState.current.blocked || saveInProgress.current) return;
           if (!remote) {
-            if (sharedDraftBase.current) { syncConflict.current = true;setDraftStatus('conflict');setDraftSyncError('共有下書きが見つかりません。この端末の入力は保持しています。記録状況から保存済み・担当変更の状態を確認してください。'); }
+            if (sharedDraftBase.current) markSharedDraftMissing();
             else if (currentWizard.current.selectedChildIds.length) setDraftRetryToken(value => value + 1);
             return;
           }
@@ -3292,7 +3303,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
     if(!prepareUserSwitchRef)return;
     prepareUserSwitchRef.current=async()=>{
       if(readOnly)return ()=>{};
-      if(!draftReady||isSaving||savingChildId||pendingCompletion||entryManagerOpen||preparingEntry||preparingUserSwitch||draftWriteBlocked)throw Error('記録の保存・同期状態を確認してから切り替えてください。入力内容は残しています。');
+      if(!draftReady||isSaving||savingChildId||pendingCompletion||entryManagerOpen||preparingEntry||preparingUserSwitch||draftWriteBlocked||conflictResolutionInProgress.current||syncConflict.current)throw Error('記録の保存・同期状態を確認してから切り替えてください。入力内容は残しています。');
       if(!wizard.selectedChildIds.length)return ()=>{};
       setPreparingUserSwitch(true);saveInProgress.current=true;
       const release=()=>{saveInProgress.current=false;setPreparingUserSwitch(false);};
@@ -4914,6 +4925,8 @@ export const RecordForm: React.FC<RecordFormProps> = ({
     diagnosticAction('record.save');
     saveInProgress.current = true;
     setSaveNotice(null);
+    setDraftSyncNotice(null);
+    let finalRecordStarted = false;
     try {
       // Flush pending edits before opening a potentially long-lived comparison.
       await measureOperation('record.draft.flush', () => draftWrites.run(async () => {
@@ -4925,6 +4938,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
         }
         writeLocalDraft(wizard, Boolean(organizationId));
       }));
+      finalRecordStarted = true;
       const outcome = await onSaveRecords(childIds.map((childId) => buildRecordForChild(childId, new Date().toISOString())));
       if (outcome.status === 'cancelled') return;
       if (outcome.status === 'already-created') {
@@ -4942,6 +4956,35 @@ export const RecordForm: React.FC<RecordFormProps> = ({
       }
     } catch (error) {
       recordDiagnostic('record.save',error);
+      const draftFailure = finalRecordStarted ? null : sharedDraftFailure(error);
+      if (draftFailure === 'locked' || draftFailure === 'taken-over') {
+        syncConflict.current = true;
+        setDraftSyncNotice(null); setDraftSyncError(null);
+        setDraftStatus(draftFailure);
+        setSaveError('この画面からは保存できません。入力内容は残しています。記録状況から現在の担当を確認してください。');
+        return;
+      }
+      if (draftFailure === 'conflict' && organizationId) {
+        syncConflict.current = true;
+        setDraftSyncNotice(null); setDraftStatus('conflict');
+        setSaveError('正式な記録はまだ保存していません。下書きの同期状況を確認してください。');
+        try {
+          await draftWrites.run(async () => {
+            const latest = await loadRecordDraft(organizationId, draftKey);
+            if (!latest) {
+              markSharedDraftMissing();
+              return;
+            }
+            if (applyRemoteDraft(latest) && !syncConflict.current) {
+              setSaveError(null);
+              setDraftSyncNotice('別端末の入力を確認しました。内容を確認して、もう一度「保存」を押してください。');
+            }
+          });
+        } catch {
+          setDraftSyncError('最新の下書きを取得できませんでした。入力は保持しています。通信状況を確認してから内容を選択してください。');
+        }
+        return;
+      }
       const message = error instanceof Error ? error.message : (error as { message?: string })?.message;
       setSaveError(!navigator.onLine || /network|fetch|connection|offline/i.test(message || '')
         ? '通信できないため保存を完了していません。入力内容はこの画面に残しています。通信復旧後にもう一度保存してください。'
@@ -5030,7 +5073,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
 
     skipNextDraftSave.current = true;
     remoteRevision.current = null;
-    sharedDraftBase.current = null; syncConflict.current = false; setDraftSyncError(null);
+    sharedDraftBase.current = null; syncConflict.current = false; setDraftSyncError(null); setDraftSyncNotice(null); setSharedDraftMissing(false);
     localStorage.removeItem(storageKey);
     setWizard(createBaseDraft());
     setStepError(null);
@@ -5049,52 +5092,162 @@ export const RecordForm: React.FC<RecordFormProps> = ({
   };
 
   const resolveDraftConflict = async (preferLocal: boolean) => {
-    if (readOnly) return;
-    if (!organizationId || !userId) return;
-    if (conflictResolutionInProgress.current) return;
-    conflictResolutionInProgress.current = true; setConflictResolutionBusy(true);
+    if (editingDisabled || !organizationId || !userId || saveInProgress.current || conflictResolutionInProgress.current) return;
+    const confirmMessage = preferLocal
+      ? sharedDraftBase.current
+        ? '両端末で変更した項目はこの端末の内容を優先して保存しますか？競合していない別端末の入力は保持します。'
+        : '両端末の変更前の内容を確認できないため、この端末の下書き全体を優先します。別端末だけで入力した内容が共有下書きから置き換わる場合があります。よろしいですか？'
+      : 'この端末の未保存変更を破棄して、別端末の最新内容を読み込みますか？';
+    if (!window.confirm(confirmMessage)) return;
+    conflictResolutionInProgress.current = true; syncConflict.current = true;
+    setConflictResolutionBusy(true); setDraftSyncError(null); setDraftSyncNotice(null);
     try {
-      const remote = await loadRecordDraft(organizationId, draftKey);
-      if (!remote) {
-        setDraftSyncError('共有下書きが見つかりません。この端末の入力は保持しています。記録状況から担当・保存状態を確認してください。');
-        return;
-      }
-      const restored = normalizeWizardDraft(remote.payload);
-      if (!restored) throw Error('別端末の下書きを読み込めませんでした。');
-      if (preferLocal) {
-        if (!window.confirm('両端末で変更した項目はこの端末の内容を優先して保存しますか？競合していない別端末の入力は可能な限り保持します。')) return;
-        const reconciled = reconcileRecordDraft(sharedDraftBase.current?.payload || null, currentWizard.current, restored);
-        const payload: WizardDraft = {
-          ...reconciled.payload,
-          version: 12,
-          draftCycleKey: getCurrentDraftCycleKey(),
-          updatedAt: new Date().toISOString(),
+      await draftWrites.run(async () => {
+        const local = currentWizard.current;
+        const load = async () => {
+          const remote = await loadRecordDraft(organizationId, draftKey);
+          if (!remote) return null;
+          const payload = normalizeWizardDraft(remote.payload);
+          if (!payload) throw Error('Invalid shared draft');
+          return { ...remote, payload };
         };
-        const saved = await draftWrites.run(() => saveRecordDraft(organizationId, userId, draftKey, payload, {
-          deviceId,
-          expectedRevision: remote.revision,
-          recorderId: wizard.recorderId || null,
-        }));
-        acknowledgeDraft(payload, saved);syncConflict.current = false;
-        currentWizard.current = payload;setWizard(payload);
-        writeLocalDraft(payload, true);
-        setDraftStatus('saved');
-      } else {
-        if (!window.confirm('この端末の未保存変更を破棄して、別端末の最新内容を読み込みますか？')) return;
-        acknowledgeDraft(restored, remote);syncConflict.current = false;
+        const saved = preferLocal
+          ? await savePreferredRecordDraft({
+            base: sharedDraftBase.current?.payload || null, local, load,
+            prepare: payload => ({ ...payload, version: 12, draftCycleKey: getCurrentDraftCycleKey(), updatedAt: new Date().toISOString() }),
+            write: (payload, revision) => saveRecordDraft(organizationId, userId, draftKey, payload, {
+              deviceId, expectedRevision: revision, recorderId: payload.recorderId || null,
+            }),
+          })
+          : await load();
+        if (!saved) throw Error('DRAFT_MISSING');
+        acknowledgeDraft(saved.payload, saved);
+        setSharedDraftMissing(false);
+        syncConflict.current = false;
         skipNextDraftSave.current = true;
-        const latest = { ...reconcileRecordDraft(currentWizard.current, currentWizard.current, restored).payload, updatedAt: remote.updatedAt };
-        currentWizard.current = latest;setWizard(latest);
+        const latest = { ...reconcileRecordDraft(local, local, saved.payload).payload, updatedAt: saved.updatedAt };
+        currentWizard.current = latest; setWizard(latest);
         writeLocalDraft(latest, true);
-        setDraftStatus('restored');
-      }
-      setDraftSyncError(null);setDraftSaveError(null);
+        setDraftStatus(preferLocal ? 'saved' : 'restored');
+      });
+      setDraftSyncError(null); setDraftSaveError(null); setSaveError(null);
+      setDraftSyncNotice(preferLocal ? 'この端末の内容を優先して下書きを同期しました。正式な記録を保存するには、もう一度「保存」を押してください。' : '別端末の最新の下書きを読み込みました。内容を確認してから保存してください。');
       onDraftChanged?.();
-    } catch {
-      setDraftSyncError('最新の共有下書きを確認・保存できませんでした。入力内容は保持しています。通信回復後にもう一度選択してください。');
-      setDraftStatus('conflict');
+    } catch (error) {
+      const failure = sharedDraftFailure(error);
+      recordDiagnostic('record.draft.flush', error);
+      if (failure === 'missing') markSharedDraftMissing();
+      setDraftStatus(failure === 'locked' || failure === 'taken-over' ? failure : 'conflict');
+      setDraftSyncError(failure === 'missing'
+        ? '共有下書きが見つかりません。この端末の入力は保持しています。記録状況から保存済み・担当変更の状態を確認してください。'
+        : failure === 'conflict'
+          ? '操作中に共有下書きが再更新されました。どちらの内容も上書きしていません。別端末でこの下書きへの入力を止めてから、再度選択してください。'
+          : failure === 'locked' || failure === 'taken-over'
+            ? '担当が変わったため、下書きは上書きしていません。この端末の入力は保持しています。記録状況から担当を確認してください。'
+            : '最新の共有下書きを確認・保存できませんでした。入力内容は保持しています。通信状況を確認してから再度選択してください。');
     } finally {
       conflictResolutionInProgress.current = false; setConflictResolutionBusy(false);
+    }
+  };
+
+  const recoverSharedDraft = async (makeCopy: boolean) => {
+    if (!sharedDraftMissing || !organizationId || !userId || readOnly || editingDisabled || !draftReady
+      || saveInProgress.current || conflictResolutionInProgress.current) return;
+    if (makeCopy && (!loadSavedStatus || !onRecoveredDraft || initialRecord || !isInputDraftKey(draftKey)
+      || !currentWizard.current.selectedChildIds.length)) return;
+    if (makeCopy && !window.confirm('この画面の入力を新しい共有下書きに復旧しますか？元の下書きや保存済みの記録は上書きしません。復旧後に内容を確認してから正式に保存してください。')) return;
+
+    conflictResolutionInProgress.current = true;
+    syncConflict.current = true;
+    setConflictResolutionBusy(true); setDraftSyncError(null);
+    try {
+      await draftWrites.run(async () => {
+        if (!recoveryMount.current) return;
+        if (!makeCopy) {
+          if (await loadRecordDraft(organizationId, draftKey)) {
+            setSharedDraftMissing(false);
+            setDraftSyncError('元の共有下書きを確認できました。残す内容を選択してください。');
+          } else markSharedDraftMissing();
+          return;
+        }
+        if (!loadSavedStatus || !onRecoveredDraft) return;
+        const local = currentWizard.current;
+        const payload = { ...local, draftCycleKey: getCurrentDraftCycleKey(), updatedAt: new Date().toISOString() };
+        const attempt = recoveryAttempt.current?.sourceKey === draftKey
+          ? recoveryAttempt.current : { sourceKey: draftKey, targetKey: createRecordDraftKey() };
+        recoveryAttempt.current = attempt;
+        const load = async (key: string) => {
+          const row = await loadRecordDraft(organizationId, key);
+          if (!row) return null;
+          const normalized = normalizeWizardDraft(row.payload);
+          if (!normalized) throw Error('DRAFT_RECOVERY_UNCONFIRMED');
+          return { ...row, payload: normalized };
+        };
+        const recovery = await recoverMissingRecordDraft({
+          payload,
+          loadSource: () => load(attempt.sourceKey),
+          loadRecovery: () => load(attempt.targetKey),
+          loadSavedChildIds: async () => {
+            const rows = await loadSavedStatus(organizationId, payload.date, new AbortController().signal);
+            if (recoveryMount.current) setSavedStatus({ date: payload.date, rows });
+            return rows.map(row => row.childId);
+          },
+          createRecovery: () => {
+            if (!recoveryMount.current) throw Error('DRAFT_RECOVERY_INACTIVE');
+            return saveRecordDraft(organizationId, userId, attempt.targetKey, payload, {
+              deviceId, expectedRevision: null, recorderId: payload.recorderId || null,
+            });
+          },
+        });
+        if (!recoveryMount.current) return;
+        if (recovery.kind === 'source-found') {
+          setSharedDraftMissing(false);
+          setDraftSyncError('元の共有下書きを確認できました。新しい下書きは作成していません。残す内容を選択してください。');
+          return;
+        }
+        if (recovery.kind === 'already-saved') {
+          setDraftSyncError('同じ日付・児童の保存済み記録があるため復旧を止めました。この画面の入力は残しています。「保存済み記録を見る」から確認してください。');
+          return;
+        }
+        if (recovery.kind === 'recovery-changed') {
+          setDraftSyncError('前回作成した復旧先の下書きに異なる内容があります。この画面も復旧先も上書きしていません。記録状況を確認してください。');
+          return;
+        }
+        const recovered = recovery.draft;
+        acknowledgeDraft(recovered.payload, recovered);
+        const latest = { ...reconcileRecordDraft(local, local, recovered.payload).payload, updatedAt: recovered.updatedAt };
+        const targetStorageKey = `support-record-draft-v2:${organizationId}:${userId}:${attempt.targetKey}`;
+        writeLocalDraft(latest, true, targetStorageKey);
+        // Keep the previous device copy but don't offer the duplicate as a
+        // normal draft. Do not mark it if another tab has changed its input.
+        if (allowLocalSensitiveStorage) {
+          try {
+            const raw = JSON.parse(localStorage.getItem(storageKey) || 'null');
+            const backup = normalizeWizardDraft(raw);
+            if (backup && sameDraftContent(backup, local)) {
+              localStorage.setItem(storageKey, JSON.stringify({ ...raw, __recoveredAs: attempt.targetKey }));
+            }
+          } catch { /* The verified cloud copy is sufficient. */ }
+        }
+        skipNextDraftSave.current = true;
+        syncConflict.current = false;
+        setSharedDraftMissing(false);
+        currentWizard.current = latest; setWizard(latest);
+        setDraftStatus('saved'); setSaveError(null); setDraftSaveError(null);
+        setDraftSyncNotice('入力を新しい共有下書きに復旧しました。内容を確認してから正式な記録を保存してください。');
+        onRecoveredDraft(attempt.targetKey);
+        onDraftChanged?.();
+      });
+    } catch (error) {
+      if (!recoveryMount.current) return;
+      recordDiagnostic('record.draft.flush', error);
+      const failure = sharedDraftFailure(error);
+      setDraftSyncError(failure === 'locked' || failure === 'taken-over'
+        ? '同じ日付・児童に別の入力中の下書きがあるため復旧を止めました。入力は残しています。記録状況で担当を確認してください。'
+        : '共有下書きを確認・復旧できませんでした。入力は残しています。通信状況を確認してから再試行してください。');
+    } finally {
+      conflictResolutionInProgress.current = false;
+      if (recoveryMount.current) setConflictResolutionBusy(false);
     }
   };
 
@@ -5380,7 +5533,8 @@ export const RecordForm: React.FC<RecordFormProps> = ({
           </span>
           {organizationId&&userId&&!readOnly&&!initialRecord&&<button type="button" aria-label="別端末の最新入力を確認" title="別端末の最新入力を確認（表示位置は変わりません）" disabled={!draftReady||draftSyncing||isSaving||Boolean(savingChildId)||editingDisabled||draftStatus==='conflict'} onClick={()=>void requestDraftSync.current?.()} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-teal-800 disabled:opacity-40"><RefreshCw className="h-4 w-4"/></button>}
         </div>
-        {draftSyncError&&<p role="alert" className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-950">{draftSyncError}</p>}
+        {draftSyncError&&draftStatus!=='conflict'&&<p role="alert" className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-950">{draftSyncError}</p>}
+        {draftSyncNotice&&<p role="status" className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs font-bold text-emerald-900">{draftSyncNotice}</p>}
         <div className="mt-2 flex items-center justify-between gap-3 border-t border-slate-100 pt-2">
           <p className="text-xs leading-relaxed text-slate-600">
             {wizard.selectedChildIds.length === 0
@@ -5414,26 +5568,36 @@ export const RecordForm: React.FC<RecordFormProps> = ({
         )}
         {draftStatus === 'conflict' && (
           <div className="mt-3 rounded-xl border-2 border-rose-300 bg-rose-50 p-4">
-            <p className="text-sm font-black text-rose-900">同じ下書きが別端末で更新されています</p>
+            <p className="text-sm font-black text-rose-900">{sharedDraftMissing ? '共有下書きを取得できません' : '同じ下書きが別端末で更新されています'}</p>
             <p className="mt-1 text-xs leading-relaxed text-rose-800">
-              別端末の新しい入力と、この端末の未送信内容を確認する必要があります。両方の内容は保持し、自動上書きを停止しています。残したい内容を選択してください。
+              {sharedDraftMissing
+                ? '入力はこの画面に残っています。復旧は新しい下書きへの保存で、正式な記録はまだ作成しません。'
+                : '別端末の新しい入力と、この端末の未送信内容を確認する必要があります。両方の内容は保持し、自動上書きを停止しています。残したい内容を選択してください。'}
             </p>
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            {draftSyncError && <p role="alert" className="mt-2 text-sm font-bold text-rose-950">{draftSyncError}</p>}
+            {conflictResolutionBusy && <p role="status" className="mt-2 text-sm font-bold text-rose-900">共有下書きを確認・処理中です。入力内容は残しています。</p>}
+            {sharedDraftMissing ? <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" disabled={editingDisabled || isSaving || Boolean(savingChildId)} onClick={() => void recoverSharedDraft(false)} className="min-h-12 rounded-xl border border-rose-300 bg-white px-4 text-sm font-bold text-rose-800 disabled:opacity-50">共有下書きを再確認</button>
+              {loadSavedStatus && onRecoveredDraft && !initialRecord && isInputDraftKey(draftKey) && wizard.selectedChildIds.length > 0 &&
+                <button type="button" disabled={editingDisabled || isSaving || Boolean(savingChildId)} onClick={() => void recoverSharedDraft(true)} className="min-h-12 rounded-xl bg-rose-700 px-4 text-sm font-bold text-white disabled:opacity-50">入力を新しい下書きへ復旧</button>}
+            </div> : <div className="mt-3 grid gap-2 sm:grid-cols-2">
               <button
                 type="button"
+                disabled={editingDisabled || isSaving || Boolean(savingChildId)}
                 onClick={() => void resolveDraftConflict(false)}
-                className="min-h-12 rounded-xl border border-rose-300 bg-white px-4 text-sm font-bold text-rose-800"
+                className="min-h-12 rounded-xl border border-rose-300 bg-white px-4 text-sm font-bold text-rose-800 disabled:opacity-50"
               >
                 別端末の最新内容を読み込む
               </button>
               <button
                 type="button"
+                disabled={editingDisabled || isSaving || Boolean(savingChildId)}
                 onClick={() => void resolveDraftConflict(true)}
-                className="min-h-12 rounded-xl bg-rose-700 px-4 text-sm font-bold text-white"
+                className="min-h-12 rounded-xl bg-rose-700 px-4 text-sm font-bold text-white disabled:opacity-50"
               >
                 この端末の内容を残す
               </button>
-            </div>
+            </div>}
           </div>
         )}
         {draftWriteBlocked && !takeoverNotice && (

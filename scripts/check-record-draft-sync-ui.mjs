@@ -7,7 +7,8 @@ const url='http://127.0.0.1:3014/tests/fixtures/record-draft-sync.html',session=
 function command(...args){const r=spawnSync(process.execPath,[resolve(cli),'-s='+session,...args],{encoding:'utf8',timeout:180000,maxBuffer:4194304});if(r.status!==0||r.stdout.includes('### Error'))throw Error(r.stdout+r.stderr);return r.stdout;}
 async function check(page,url){
   let checks=0;const assert=(ok,label)=>{checks++;if(!ok)throw Error(label);},errors=[],unexpected=[],writes=[];
-  let row=null,tabletOffline=false,tabletDelay=0;const requests=[];
+  let row=null,tabletOffline=false,tabletDelay=0,advanceOnTabletWrite=null;const requests=[];
+  const recoveredRows=new Map();const originalKey='record-shared-sync-fixture';
   const browser=page.context().browser(),tabletContext=await browser.newContext({viewport:{width:744,height:1133},hasTouch:true}),pcContext=await browser.newContext({viewport:{width:1366,height:900}});
   const setup=async(context,device)=>{
     await context.route('**/*',async route=>{
@@ -20,11 +21,27 @@ async function check(page,url){
       if(path.endsWith('/get_child_service_entitlements'))return route.fulfill({json:{entitlements:[],visits:[]}});
       if(path.endsWith('/record_drafts')&&request.method()==='GET'){
         if(device==='tablet'&&tabletDelay)await new Promise(r=>setTimeout(r,tabletDelay));
-        return route.fulfill({json:draftKey==='record-shared-sync-fixture'?structuredClone(row):null});
+        return route.fulfill({json:structuredClone(draftKey===originalKey?row:recoveredRows.get(draftKey)||null)});
       }
-      if(path.endsWith('/record_drafts')&&request.method()==='DELETE'&&draftKey!=='record-shared-sync-fixture')return route.fulfill({status:204});
+      if(path.endsWith('/record_drafts')&&request.method()==='DELETE'&&draftKey!==originalKey)return route.fulfill({status:204});
+      if(path.endsWith('/record_drafts')&&request.method()==='PATCH'&&recoveredRows.has(draftKey)){
+        const body=request.postDataJSON(),draft=recoveredRows.get(draftKey);
+        if(new URL(request.url()).searchParams.get('revision')!==`eq.${draft.revision}`)return route.fulfill({json:null});
+        recoveredRows.set(draftKey,{...draft,...body});return route.fulfill({json:{revision:body.revision}});
+      }
       if(path.endsWith('/save_record_draft_guarded')){
         const body=request.postDataJSON();
+        if(body.p_draft_key!==originalKey){
+          const previous=recoveredRows.get(body.p_draft_key);
+          if((previous&&body.p_expected_revision!==previous.revision)||(!previous&&body.p_expected_revision!==null))return route.fulfill({status:409,json:{message:'DRAFT_CONFLICT: newer revision',code:'P0001'}});
+          const saved={payload:body.p_payload,revision:(previous?.revision||0)+1,updated_at:new Date().toISOString(),device_id:body.p_device_id,recorder_profile_id:null};
+          recoveredRows.set(body.p_draft_key,saved);writes.push({device,key:body.p_draft_key,revision:saved.revision});
+          return route.fulfill({json:[{new_revision:saved.revision,saved_at:saved.updated_at}]});
+        }
+        if(device==='tablet'&&row&&advanceOnTabletWrite){
+          const advance=advanceOnTabletWrite;advanceOnTabletWrite=null;
+          advance(row.payload);row.revision++;row.updated_at=new Date().toISOString();
+        }
         if((row&&body.p_expected_revision!==row.revision)||(!row&&body.p_expected_revision!==null))return route.fulfill({status:409,json:{message:'DRAFT_CONFLICT: newer shared revision',code:'P0001'}});
         row={payload:body.p_payload,revision:(row?.revision||0)+1,updated_at:new Date().toISOString(),device_id:body.p_device_id,recorder_profile_id:null};
         writes.push({device,revision:row.revision});return route.fulfill({json:[{new_revision:row.revision,saved_at:row.updated_at}]});
@@ -94,15 +111,61 @@ async function check(page,url){
     await tablet.getByRole('button',{name:'別端末の最新入力を確認',exact:true}).click();
     await tablet.getByText('同じ下書きが別端末で更新されています',{exact:true}).waitFor();
     await tablet.evaluate(()=>window.__draftSyncFixture.confirm=true);
+    advanceOnTabletWrite=()=>{};
     await tablet.getByRole('button',{name:'この端末の内容を残す',exact:true}).click();
     await wait(()=>shared(6)==='確認して優先するタブレット入力','explicit local choice did not save');
     assert(shared(5)==='優先選択でも残す別児童のPC入力','explicit local conflict resolution preserves independent cloud fields');
+    await tablet.getByRole('status').filter({hasText:'この端末の内容を優先して下書きを同期しました'}).waitFor();
+    assert(advanceOnTabletWrite===null,'revision-only race was retried in the browser');
+    row.payload.childDrafts['child-6'].attendanceNote='別端末で入力した次の内容';row.revision++;row.updated_at=new Date().toISOString();
+    await note(tablet,6,'さらに手元で変更した内容');
+    await tablet.getByRole('button',{name:'別端末の最新入力を確認',exact:true}).click();
+    await tablet.getByText('同じ下書きが別端末で更新されています',{exact:true}).waitFor();
+    advanceOnTabletWrite=payload=>{payload.childDrafts['child-6'].attendanceNote='解消中に別端末が追加した内容';};
+    const writesBeforeRecheck=writes.length;
+    await tablet.getByRole('button',{name:'この端末の内容を残す',exact:true}).click();
+    await tablet.getByRole('alert').filter({hasText:'操作中に共有下書きが再更新されました'}).waitFor();
+    assert(shared(6)==='解消中に別端末が追加した内容'&&writes.length===writesBeforeRecheck,'a newly changed cloud field was not overwritten on retry');
+    assert(await (await note(tablet,6)).inputValue()==='さらに手元で変更した内容','local input survives re-conflict');
+    await tablet.getByRole('button',{name:'この端末の内容を残す',exact:true}).click();
+    await wait(()=>shared(6)==='さらに手元で変更した内容','explicit retry after a new conflict did not recover');
+    await tablet.getByRole('status').filter({hasText:'この端末の内容を優先して下書きを同期しました'}).waitFor();
+    row.payload.childDrafts['child-6'].attendance='欠席';row.revision++;row.updated_at=new Date().toISOString();
+    await tablet.getByRole('button',{name:'別端末の最新入力を確認',exact:true}).click();
+    await tablet.getByRole('button',{name:'入力を終えて確認',exact:true}).click();
+    await tablet.getByText('保存する記録の確認',{exact:true}).waitFor();
+    await tablet.getByText('出欠：欠席（さらに手元で変更した内容）',{exact:false}).waitFor();
+    const checkNotice=tablet.getByRole('checkbox',{name:'点検結果を確認しました',exact:true});
+    if(await checkNotice.isVisible())await checkNotice.check();
+    advanceOnTabletWrite=payload=>{payload.childDrafts['child-5'].attendanceNote='正式保存の直前に届いた別端末の入力';};
+    await tablet.getByRole('button',{name:'架空児童6・1名分のみ保存',exact:true}).click();
+    await tablet.getByRole('status').filter({hasText:'内容を確認して、もう一度「保存」を押してください'}).waitFor();
+    assert(shared(5)==='正式保存の直前に届いた別端末の入力'&&shared(6)==='さらに手元で変更した内容','a final-save CAS race recovers the shared draft while keeping both inputs');
+    assert(!(await tablet.getByText('Fixture cannot save actual support records',{exact:true}).count()),'a conflicted flush never proceeds to final record saving');
     await tablet.screenshot({path:'output/playwright/record-draft-sync-tablet.png',fullPage:true});
     await pc.screenshot({path:'output/playwright/record-draft-sync-pc.png',fullPage:true});
     const lastRevision=row.revision;row=null;const deletedWrites=writes.length;
     await tablet.getByRole('button',{name:'別端末の最新入力を確認',exact:true}).click();
     await tablet.getByText(/共有下書きが見つかりません/).waitFor();await tablet.waitForTimeout(1000);
     assert(row===null&&writes.length===deletedWrites&&lastRevision>1,'saved/deleted cloud draft cannot be recreated by a stale device');
+    const recover=tablet.getByRole('button',{name:'入力を新しい下書きへ復旧',exact:true});
+    assert(await recover.isVisible(),'missing state offers a dedicated recovery');
+    await tablet.evaluate(()=>{window.__draftSyncFixture.savedRows=[{id:'synthetic-existing',childId:'child-6'}];});
+    await recover.click();
+    await tablet.getByRole('alert').filter({hasText:'保存済み記録があるため復旧を止めました'}).waitFor();
+    assert(!recoveredRows.size&&row===null,'a saved record prevents creation of a recovery draft');
+    await tablet.evaluate(()=>{window.__draftSyncFixture.savedRows=[];});
+    await recover.click();
+    await tablet.getByRole('status').filter({hasText:'入力を新しい共有下書きに復旧しました'}).waitFor();
+    const [recoveredKey]=recoveredRows.keys();
+    assert(recoveredRows.size===1&&row===null&&recoveredKey!==originalKey,'one alternate draft and no source rewrite');
+    assert(recoveredRows.get(recoveredKey).payload.childDrafts['child-6'].attendanceNote==='さらに手元で変更した内容','recovery preserves the visible input');
+    assert(await tablet.evaluate(()=>window.__draftSyncFixture.finalSaves)===0,'recovery is not a final save');
+    await tablet.evaluate(()=>{window.__draftSyncFixture.allowFakeFinalSave=true;});
+    if(await checkNotice.isVisible())await checkNotice.check();
+    await tablet.getByRole('button',{name:'架空児童6・1名分のみ保存',exact:true}).click();
+    await tablet.getByRole('status').filter({hasText:'架空児童6の記録を保存しました'}).waitFor();
+    assert(!recoveredRows.get(recoveredKey).payload.selectedChildIds.includes('child-6')&&await tablet.evaluate(()=>window.__draftSyncFixture.finalSaves)===1,'formal save after recovery targets only the recovered key and the selected child');
     assert(!errors.length,'no uncaught browser errors '+errors.join(','));assert(!unexpected.length,'only scoped draft read/write requests');
     return {passed:true,checks,twoIndependentDeviceContexts:true,productionAccess:false};
   } catch(error) {await pc.screenshot({path:'output/playwright/record-draft-sync-failed.png',fullPage:true});throw Error(error.message+' | '+JSON.stringify({errors,unexpected,requests,revision:row?.revision,body:(await tablet.locator('body').innerText()).slice(0,1800),pcBody:(await pc.locator('body').innerText()).slice(0,1800)}));}
