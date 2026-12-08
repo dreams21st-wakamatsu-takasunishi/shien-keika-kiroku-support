@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarRange,
   ChevronLeft,
   ChevronRight,
+  Plus,
   Save,
   Trash2,
   X,
@@ -24,6 +25,7 @@ import { getRegularDaysForDate, getWeekdayFromDate } from '../utils/weekdays';
 import {OperationsDayTimeline} from './OperationsDayTimeline';
 import {OperationalPeriodStatus,useOperationalPeriod,type OperationalLoader} from './useOperationalPeriod';
 import {dayPeriod,monthPeriod} from '../services/operationalPeriod';
+import { isShiftLocked, MANUAL_SHIFT_STATUSES, manualShiftError, sameShiftVersion, validShiftDate } from '../utils/manualShift';
 
 interface StaffShiftManagerProps {
   onLoadOperationalPeriod?:OperationalLoader;
@@ -38,12 +40,14 @@ interface StaffShiftManagerProps {
   transportRuns?: TransportRun[];
   selectedDate: string;
   onSaveRecords: (records: AttendanceRecord[]) => Promise<void> | void;
+  onSaveManualShift?: (record: AttendanceRecord, expected?: AttendanceRecord) => Promise<void> | void;
   onDeleteRecord?: (record: AttendanceRecord) => Promise<void> | void;
   onReviewShiftRequest?: (request: StaffShiftRequest, approved: boolean, note?: string) => Promise<void> | void;
   onDeleteShiftRequest?: (request: StaffShiftRequest) => Promise<void> | void;
 }
 
 interface DayForm {
+  expected?: AttendanceRecord;
   recorderProfileId: string;
   date: string;
   status: AttendanceStatus;
@@ -56,7 +60,6 @@ interface DayForm {
 type ShiftViewMode = 'week' | 'month' | 'day';
 
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
-const DAY_STATUSES: AttendanceStatus[] = ['勤務予定', '遅刻', '早退', '欠勤', '研修'];
 const NO_TIME_STATUSES: AttendanceStatus[] = ['欠勤'];
 const PART_TIME_WEEKDAY_DEFAULT = '__part_time_weekday_default__';
 const PART_TIME_HOLIDAY_DEFAULT = '__part_time_holiday_default__';
@@ -82,6 +85,7 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
   selectedDate,
   onLoadOperationalPeriod,
   onSaveRecords,
+  onSaveManualShift,
   onDeleteRecord,
   onReviewShiftRequest,
   onDeleteShiftRequest,
@@ -99,6 +103,8 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
   const [applyDate, setApplyDate] = useState(selectedDate);
   const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
   const [dayForm, setDayForm] = useState<DayForm | null>(null);
+  const [dayError, setDayError] = useState('');
+  const dayMutation = useRef(false);
   const [reviewRequest, setReviewRequest] = useState<StaffShiftRequest | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -130,6 +136,7 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
   const periodRead=useOperationalPeriod(onLoadOperationalPeriod,viewMode==='day'?dayPeriod(dayDate):viewMode==='week'?{from:weekDates[0],to:weekDates[6]}:monthPeriod(month),viewMode==='day'?'both':'attendance');
   const applyRead=useOperationalPeriod(onLoadOperationalPeriod,applyDate.startsWith(month)?null:dayPeriod(applyDate),'attendance');
   const monthRead=useOperationalPeriod(onLoadOperationalPeriod,viewMode==='month'?null:monthPeriod(month),'attendance');
+  const editorRead=useOperationalPeriod(onLoadOperationalPeriod,dayForm&&!dayForm.expected&&validShiftDate(dayForm.date)?dayPeriod(dayForm.date):null,'attendance');
   const visibleProfiles = useMemo(
     () => activeProfiles
       .filter((profile) => employmentFilter === 'all'
@@ -179,15 +186,15 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
     () => records.filter((record) => record.date.startsWith(month)),
     [month, records],
   );
-  const dayRecords = useMemo(
-    () => records.filter((record) => record.date === dayDate),
-    [dayDate, records],
-  );
   const monthRequests = useMemo(() => shiftRequests.filter((request) => request.requestedDate.startsWith(month)), [month, shiftRequests]);
   const pendingMonthRequests = useMemo(() => monthRequests
     .filter((request) => request.status === '申請中')
     .sort((left, right) => left.requestedDate.localeCompare(right.requestedDate) || left.recorderName.localeCompare(right.recorderName, 'ja')), [monthRequests]);
-  const dayRequests = useMemo(() => shiftRequests.filter((request) => request.requestedDate === dayDate), [dayDate, shiftRequests]);
+  const dayRecord = dayForm && records.find(record => record.recorderProfileId === dayForm.recorderProfileId && record.date === dayForm.date);
+  const dayRequest = dayForm && shiftRequests.find(request => request.recorderProfileId === dayForm.recorderProfileId && request.requestedDate === dayForm.date);
+  const dayLeave = dayForm && findStaffLeave(calendarEvents, dayForm.recorderProfileId, dayForm.date);
+  const dayLocked = isShiftLocked(dayRecord || undefined) || isShiftLocked(dayForm?.expected);
+  const dayChanged = !!dayForm?.expected && !sameShiftVersion(dayRecord || undefined, dayForm.expected);
   const selectedTemplate = templates.find((template) => template.id === selectedTemplateId);
   const partTimePattern = selectedTemplateId === PART_TIME_WEEKDAY_DEFAULT
     ? 'weekday'
@@ -260,7 +267,7 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
           || existing.clockOutAt
           || ['出勤中', '休憩中', '退勤済み', '欠勤', '研修'].includes(existing.status)
         );
-        if (mode === 'month' && protectedRecord) {
+        if (isShiftLocked(existing) || (mode === 'month' && protectedRecord)) {
           skipped += 1;
           continue;
         }
@@ -301,73 +308,110 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
   };
 
   const openDay = (profile: RecorderProfile, date: string) => {
+    if (busy || dayMutation.current) return;
     const record = records.find((candidate) => candidate.recorderProfileId === profile.id && candidate.date === date);
-    if (isClockedRecord(record)) {
-      setMessage(`${profile.displayName}さんの${date}は打刻済みのため閲覧のみです。変更は打刻修正申請を使用してください。`);
+    if (!record && findStaffLeave(calendarEvents, profile.id, date)) {
+      setMessage(`${profile.displayName}さんの${date}には休みが登録されています。必要な場合は業務カレンダーで確認してください。`);
       return;
     }
+    setDayError('');
     setDayForm({
+      expected: record,
       recorderProfileId: profile.id,
       date,
       status: record?.status || '勤務予定',
-      startTime: record?.scheduledStartTime || '09:00',
-      endTime: record?.scheduledEndTime || '18:00',
+      startTime: record?.scheduledStartTime || '',
+      endTime: record?.scheduledEndTime || '',
       breakMinutes: record?.scheduledBreakMinutes || 0,
       note: record?.note || '',
     });
   };
 
+  const openManualShift = () => {
+    const date = viewMode === 'day' ? dayDate : viewMode === 'week' ? (weekDates.includes(selectedDate) ? selectedDate : weekDates[0])
+      : selectedDate.startsWith(month) ? selectedDate : `${month}-01`;
+    setDayError('');
+    setDayForm({ recorderProfileId: activeProfiles.length === 1 ? activeProfiles[0].id : '', date, status: '勤務予定', startTime: '', endTime: '', breakMinutes: 0, note: '' });
+  };
+
+  const openShiftCell = (profile: RecorderProfile, date: string, record?: AttendanceRecord, request?: StaffShiftRequest) => {
+    if (busy || dayMutation.current) return;
+    if (record || !request || findStaffLeave(calendarEvents, profile.id, date)) openDay(profile, date);
+    else setReviewRequest(request);
+  };
+
+  const updateDayForm = (patch: Partial<DayForm>) => {
+    setDayError('');
+    setDayForm(current => current ? { ...current, ...patch } : current);
+  };
+
   const saveDay = async () => {
-    if (!dayForm) return;
+    if (!dayForm || busy || dayMutation.current || !editorRead.ready) return;
     const profile = activeProfiles.find((candidate) => candidate.id === dayForm.recorderProfileId);
-    if (!profile) return;
+    if (!profile) return setDayError('職員を選択してください。');
+    if (!validShiftDate(dayForm.date)) return setDayError('勤務日を入力してください。');
+    if (dayLocked) return setDayError('打刻済みの勤務予定は変更できません。');
+    if (dayChanged) return setDayError('勤務予定が変更されました。一覧から開き直してください。');
+    if (!dayForm.expected && dayRecord) return setDayError('すでに勤務予定が登録されています。既存のシフトを開いてください。');
+    if (dayLeave) return setDayError('この日は業務カレンダーに休みが登録されています。');
     const noTime = NO_TIME_STATUSES.includes(dayForm.status);
-    if (!noTime && dayForm.startTime >= dayForm.endTime) return setMessage('終了時刻は開始時刻より後にしてください。');
-    const existing = records.find((record) => record.recorderProfileId === profile.id && record.date === dayForm.date);
+    const existing = dayForm.expected;
     const now = new Date().toISOString();
+    const schedule = {
+      scheduledStartTime: noTime ? undefined : dayForm.startTime,
+      scheduledEndTime: noTime ? undefined : dayForm.endTime,
+      scheduledBreakMinutes: noTime ? 0 : dayForm.breakMinutes,
+      status: dayForm.status,
+      note: dayForm.note.trim() || undefined,
+    };
+    const validation = manualShiftError(schedule);
+    if (validation) return setDayError(validation);
+    dayMutation.current = true;
+    setDayError('');
     setBusy(true);
     try {
-      await onSaveRecords([{
+      const record: AttendanceRecord = {
+        ...existing,
+        ...schedule,
         id: existing?.id || createUuid(),
         recorderProfileId: profile.id,
         recorderName: profile.displayName,
         date: dayForm.date,
-        scheduledStartTime: noTime ? undefined : dayForm.startTime,
-        scheduledEndTime: noTime ? undefined : dayForm.endTime,
-        scheduledBreakMinutes: noTime ? 0 : dayForm.breakMinutes,
-        status: dayForm.status,
-        clockInAt: existing?.clockInAt,
-        clockOutAt: existing?.clockOutAt,
         breakPeriods: existing?.breakPeriods || [],
-        note: dayForm.note.trim() || undefined,
-        deviceId: existing?.deviceId,
-        lastActionByRecorderId: existing?.lastActionByRecorderId,
         createdAt: existing?.createdAt || now,
         updatedAt: now,
-      }]);
+      };
+      if (onSaveManualShift) await onSaveManualShift(record, existing);
+      else await onSaveRecords([record]);
+      setMonth(record.date.slice(0, 7)); setWeekStart(getWeekStart(record.date)); setDayDate(record.date);
+      if (employmentFilter !== 'all' && employmentFilter !== (profile.employmentType || 'full_time')) setEmploymentFilter('all');
       setDayForm(null);
-      setMessage(`${profile.displayName}さんの${dayForm.date}の予定を保存しました。`);
+      setMessage(`${profile.displayName}さんの${record.date}のシフトを${existing ? '更新' : '追加'}しました。`);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '勤務予定を保存できませんでした。');
+      setDayError(error instanceof Error ? error.message : '勤務予定を保存できませんでした。');
     } finally {
+      dayMutation.current = false;
       setBusy(false);
     }
   };
 
   const deleteDay = async () => {
-    if (!dayForm || !onDeleteRecord) return;
-    const existing = records.find((record) => record.recorderProfileId === dayForm.recorderProfileId && record.date === dayForm.date);
-    if (!existing) return setMessage('削除する勤務予定はありません。');
-    if (isClockedRecord(existing)) return setMessage('打刻済みの勤務情報は削除できません。打刻修正申請を使用してください。');
-    if (!window.confirm(`${existing.recorderName}さんの${existing.date}の勤務予定を削除しますか？`)) return;
+    const existing = dayForm?.expected;
+    if (!existing || !onDeleteRecord || busy || dayMutation.current) return;
+    if (dayLocked) return setDayError('打刻済みの勤務情報は削除できません。打刻修正申請を使用してください。');
+    if (dayChanged) return setDayError('勤務予定が変更されました。一覧から開き直してください。');
+    if (!window.confirm(`${existing.recorderName}さんの${existing.date}のシフトを削除しますか？勤務予定のみ削除され、提出されたシフト希望は残ります。`)) return;
+    dayMutation.current = true;
+    setDayError('');
     setBusy(true);
     try {
       await onDeleteRecord(existing);
       setDayForm(null);
       setMessage(`${existing.recorderName}さんの${existing.date}の勤務予定を削除しました。`);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '勤務予定を削除できませんでした。');
+      setDayError(error instanceof Error ? error.message : '勤務予定を削除できませんでした。');
     } finally {
+      dayMutation.current = false;
       setBusy(false);
     }
   };
@@ -442,9 +486,9 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
           <div>
             <p className="text-[10px] font-black text-indigo-700">シフト管理</p>
             <h3 className="mt-1 flex items-center gap-2 font-black text-slate-950"><CalendarRange className="h-5 w-5 text-indigo-600" />勤務シフト作成</h3>
-            <p className="mt-1 text-xs text-slate-600">勤務テンプレートを日・月単位で反映します。保存内容は予定表と職員配置ガントチャートへ自動反映されます。</p>
+            <p className="mt-1 text-xs text-slate-600">登録済みのマスや日別の職員名から、シフトを編集・削除できます。変更は出勤予定と職員配置ガントに反映されます。</p>
           </div>
-          <p className="rounded-xl bg-white px-3 py-2 text-[11px] font-bold text-indigo-800">テンプレートの追加・編集は「管理者メニュー ＞ 勤務テンプレート」で行います。</p>
+          <button type="button" disabled={busy || activeProfiles.length === 0} onClick={openManualShift} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-indigo-700 px-4 text-sm font-black text-white disabled:opacity-50"><Plus aria-hidden="true" className="h-5 w-5" />シフトを手動追加</button>
         </div>
       </div>
 
@@ -482,7 +526,7 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
         </div>
 
         {templates.length === 0 && <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">共通勤務テンプレートは未登録です。パート個別設定はそのまま利用できます。共通パターンは管理者メニューから追加してください。</p>}
-        {message && <p className="rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700">{message}</p>}
+        {message && <p role="status" className="rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700">{message}</p>}
       </div>
 
       <div className="border-b border-slate-200 bg-white p-3">
@@ -562,8 +606,8 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
                   const record = profileRecords.find((candidate) => candidate.date === date);
                   const request = monthRequests.find((candidate) => candidate.recorderProfileId === profile.id && candidate.requestedDate === date);
                   const leave = findStaffLeave(calendarEvents, profile.id, date);
-                  const locked = isClockedRecord(record);
-                  return <button key={date} type="button" onClick={() => { if (leave) return; request ? setReviewRequest(request) : openDay(profile, date); }} className={`group relative min-h-11 border-l border-slate-200 text-[10px] font-black ${leave ? 'bg-rose-100 text-rose-800' : cellTone(record)} ${locked ? 'ring-1 ring-inset ring-slate-500' : ''} ${request && !leave ? requestRingTone(request.status) : ''}`} title={leave ? `${leave.title}（業務カレンダーで変更）` : [record ? `${record.status} ${record.scheduledStartTime || ''}〜${record.scheduledEndTime || ''}` : '未登録', request ? `希望 ${request.requestedStartTime || ''}〜${request.requestedEndTime || ''}（${request.status}）` : ''].filter(Boolean).join('／')}>{leave ? '休' : record ? monthCellLabel(record) : request ? requestStatusLabel(request.status) : '－'}{request && record && !leave && <span className={`absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full ${requestDotTone(request.status)}`} />}{request && !leave && <span className="pointer-events-none absolute bottom-[calc(100%+6px)] left-1/2 z-30 hidden w-max -translate-x-1/2 whitespace-nowrap rounded-lg bg-slate-950 px-2 py-1.5 text-[10px] font-black text-white shadow-xl group-hover:block">希望 {request.requestedStartTime || '－'}〜{request.requestedEndTime || '－'}<span className="ml-1 text-slate-300">{request.status}</span></span>}</button>;
+                  const locked = isShiftLocked(record);
+                  return <button key={date} type="button" aria-label={shiftCellName(profile, date, record, request, leave)} onClick={() => openShiftCell(profile, date, record, request)} className={`group relative min-h-11 border-l border-slate-200 text-[10px] font-black ${leave ? 'bg-rose-100 text-rose-800' : cellTone(record)} ${locked ? 'ring-1 ring-inset ring-slate-500' : ''} ${request && !leave ? requestRingTone(request.status) : ''}`} title={leave ? `${leave.title}（業務カレンダーで変更）` : [record ? `${record.status} ${record.scheduledStartTime || ''}〜${record.scheduledEndTime || ''}` : '未登録', request ? `希望 ${request.requestedStartTime || ''}〜${request.requestedEndTime || ''}（${request.status}）` : ''].filter(Boolean).join('／')}>{leave ? '休' : record ? monthCellLabel(record) : request ? requestStatusLabel(request.status) : '－'}{request && record && !leave && <span className={`absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full ${requestDotTone(request.status)}`} />}{request && !leave && <span className="pointer-events-none absolute bottom-[calc(100%+6px)] left-1/2 z-30 hidden w-max -translate-x-1/2 whitespace-nowrap rounded-lg bg-slate-950 px-2 py-1.5 text-[10px] font-black text-white shadow-xl group-hover:block">希望 {request.requestedStartTime || '－'}〜{request.requestedEndTime || '－'}<span className="ml-1 text-slate-300">{request.status}</span></span>}</button>;
                 })}
                 <div className="flex items-center justify-center border-l border-slate-300 text-xs font-black text-slate-700">{leaveDays}</div>
               </div>;
@@ -571,24 +615,56 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
           </div>
         </div>}
 
-        {viewMode === 'day' && <OperationsDayTimeline date={dayDate} records={records} profiles={visibleProfiles} events={calendarEvents} childrenList={childrenList} plans={dailyChildPlans} requirements={dailyTransportRequirements} runs={transportRuns} requests={shiftRequests} onEditStaff={profile => { if (!findStaffLeave(calendarEvents, profile.id, dayDate)) openDay(profile, dayDate); }} />}
+        {viewMode === 'day' && <OperationsDayTimeline date={dayDate} records={records} profiles={visibleProfiles} events={calendarEvents} childrenList={childrenList} plans={dailyChildPlans} requirements={dailyTransportRequirements} runs={transportRuns} requests={shiftRequests} onEditStaff={profile => openDay(profile, dayDate)} />}
 
         {viewMode === 'week' && <div className="overflow-x-auto rounded-xl border border-slate-300 bg-white shadow-sm">
           <div className="min-w-[760px]">
             <div className="grid border-b border-slate-300 bg-slate-100" style={{ gridTemplateColumns: '120px repeat(7, minmax(88px, 1fr))' }}><div className="px-2 py-2 text-[10px] font-black text-slate-700">職員名</div>{weekDates.map((date) => { const weekday = new Date(`${date}T12:00:00`).getDay(); return <button key={date} type="button" onClick={() => { setDayDate(date); setViewMode('day'); }} className={`border-l border-slate-300 py-2 text-[10px] font-black ${weekday === 0 ? 'bg-rose-50 text-rose-700' : weekday === 6 ? 'bg-sky-50 text-sky-700' : 'text-slate-700'}`}>{Number(date.slice(5, 7))}/{Number(date.slice(8))}（{WEEKDAYS[weekday]}）</button>; })}</div>
-            {visibleProfiles.map((profile) => <div key={profile.id} className="grid border-b border-slate-200 last:border-b-0" style={{ gridTemplateColumns: '120px repeat(7, minmax(88px, 1fr))' }}><div className="min-w-0 px-2 py-2"><strong className="block truncate text-[11px] text-slate-950">{profile.displayName}</strong><span className="text-[8px] text-slate-500">{profile.employmentType === 'part_time' ? 'パート' : '正職'}</span></div>{weekDates.map((date) => { const record = records.find((item) => item.recorderProfileId === profile.id && item.date === date); const request = shiftRequests.find((item) => item.recorderProfileId === profile.id && item.requestedDate === date); const leave = findStaffLeave(calendarEvents, profile.id, date); return <button key={date} type="button" onClick={() => { if (leave) return; request ? setReviewRequest(request) : openDay(profile, date); }} className={`min-h-14 border-l border-slate-200 px-1 text-[9px] font-black ${leave ? 'bg-rose-100 text-rose-800' : cellTone(record)} ${request && !leave ? requestRingTone(request.status) : ''}`} title={leave ? `${leave.title}（業務カレンダーで変更）` : request ? `希望 ${request.requestedStartTime || '－'}〜${request.requestedEndTime || '－'}（${request.status}）` : undefined}><span className="block">{leave ? '休み' : record?.scheduledStartTime ? `${record.scheduledStartTime}〜${record.scheduledEndTime || '－'}` : record ? cellLabel(record) : '－'}</span>{request && !leave && <span className={`mt-1 block rounded px-1 py-0.5 ${requestBadgeTone(request.status)}`}>{requestStatusLabel(request.status)} {request.requestedStartTime || ''}〜{request.requestedEndTime || ''}</span>}</button>; })}</div>)}
+            {visibleProfiles.map((profile) => <div key={profile.id} className="grid border-b border-slate-200 last:border-b-0" style={{ gridTemplateColumns: '120px repeat(7, minmax(88px, 1fr))' }}><div className="min-w-0 px-2 py-2"><strong className="block truncate text-[11px] text-slate-950">{profile.displayName}</strong><span className="text-[8px] text-slate-500">{profile.employmentType === 'part_time' ? 'パート' : '正職'}</span></div>{weekDates.map((date) => { const record = records.find((item) => item.recorderProfileId === profile.id && item.date === date); const request = shiftRequests.find((item) => item.recorderProfileId === profile.id && item.requestedDate === date); const leave = findStaffLeave(calendarEvents, profile.id, date); return <button key={date} type="button" aria-label={shiftCellName(profile, date, record, request, leave)} onClick={() => openShiftCell(profile, date, record, request)} className={`min-h-14 border-l border-slate-200 px-1 text-[9px] font-black ${leave ? 'bg-rose-100 text-rose-800' : cellTone(record)} ${request && !leave ? requestRingTone(request.status) : ''}`} title={leave ? `${leave.title}（業務カレンダーで変更）` : request ? `希望 ${request.requestedStartTime || '－'}〜${request.requestedEndTime || '－'}（${request.status}）` : undefined}><span className="block">{leave ? '休み' : record?.scheduledStartTime ? `${record.scheduledStartTime}〜${record.scheduledEndTime || '－'}` : record ? cellLabel(record) : '－'}</span>{request && !leave && <span className={`mt-1 block rounded px-1 py-0.5 ${requestBadgeTone(request.status)}`}>{requestStatusLabel(request.status)} {request.requestedStartTime || ''}〜{request.requestedEndTime || ''}</span>}</button>; })}</div>)}
           </div>
         </div>}
         {visibleProfiles.length === 0 && <p className="p-6 text-center text-sm text-slate-500">該当する職員がいません。</p>}
       </div>
 
       {dayForm && (
-        <Modal title="1日の勤務予定を編集" onClose={() => setDayForm(null)}>
-          <p className="rounded-xl bg-slate-50 p-3 text-sm font-bold">{activeProfiles.find((profile) => profile.id === dayForm.recorderProfileId)?.displayName}／{dayForm.date}</p>
-          <label className="block text-sm font-bold">状態<select value={dayForm.status} onChange={(event) => setDayForm({ ...dayForm, status: event.target.value as AttendanceStatus })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3">{DAY_STATUSES.map((status) => <option key={status}>{status}</option>)}</select></label>
-          {!NO_TIME_STATUSES.includes(dayForm.status) && <div className="grid grid-cols-3 gap-2"><label className="text-sm font-bold">開始<input type="time" value={dayForm.startTime} onChange={(event) => setDayForm({ ...dayForm, startTime: event.target.value })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-2" /></label><label className="text-sm font-bold">終了<input type="time" value={dayForm.endTime} onChange={(event) => setDayForm({ ...dayForm, endTime: event.target.value })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-2" /></label><label className="text-sm font-bold">休憩（分）<input type="number" min="0" max="480" step="5" value={dayForm.breakMinutes} onChange={(event) => setDayForm({ ...dayForm, breakMinutes: Number(event.target.value) })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-2" /></label></div>}
-          <label className="block text-sm font-bold">備考<textarea value={dayForm.note} onChange={(event) => setDayForm({ ...dayForm, note: event.target.value })} className="mt-1 min-h-20 w-full rounded-xl border border-slate-300 p-3" /></label>
-          <div className="grid gap-2 sm:grid-cols-2"><button type="button" disabled={busy} onClick={() => void saveDay()} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 font-black text-white disabled:opacity-50"><Save className="h-5 w-5" />保存</button>{onDeleteRecord && records.some((record) => record.recorderProfileId === dayForm.recorderProfileId && record.date === dayForm.date) && <button type="button" disabled={busy} onClick={() => void deleteDay()} className="min-h-12 rounded-xl border border-rose-300 bg-rose-50 font-black text-rose-700 disabled:opacity-50">勤務予定を削除</button>}</div>
+        <Modal title={dayForm.expected ? dayLocked ? '打刻済みのシフトを確認' : 'シフトを編集' : 'シフトを手動追加'} onClose={() => { if (!dayMutation.current) setDayForm(null); }}>
+          {dayForm.expected ? <p className="rounded-xl bg-slate-50 p-3 text-sm font-bold">{dayForm.expected.recorderName} ／ {formatJapaneseDate(dayForm.date)}</p>
+            : <><p className="text-sm text-slate-600">希望申請や勤務テンプレートを使わず、1日分のシフトを登録します。</p>
+              <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
+                <label className="block text-sm font-bold">職員<select value={dayForm.recorderProfileId} onChange={event => updateDayForm({ recorderProfileId: event.target.value })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3"><option value="">選択してください</option>{activeProfiles.map(profile => <option key={profile.id} value={profile.id}>{profile.displayName}</option>)}</select></label>
+                <label className="block text-sm font-bold">勤務日<input type="date" value={dayForm.date} onChange={event => updateDayForm({ date: event.target.value })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-3" /></label>
+              </fieldset></>}
+          {!editorRead.ready && <OperationalPeriodStatus {...editorRead} />}
+          {!dayForm.expected && dayRecord && editorRead.ready && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+            <p>この職員・日付にはすでにシフトがあります。追加では上書きしません。</p>
+            <button type="button" disabled={busy} onClick={() => { const profile = activeProfiles.find(row => row.id === dayForm.recorderProfileId); if (profile) openDay(profile, dayForm.date); }} className="mt-2 min-h-11 rounded-xl border border-amber-300 bg-white px-3 font-bold">既存のシフトを開く</button>
+          </div>}
+          {dayLeave && <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">業務カレンダーに休みが登録されているため、この日のシフトは追加・変更できません。</p>}
+          {dayChanged && !dayLocked && <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">勤務予定が更新・削除されました。この画面では変更を保存せず、一覧から開き直してください。</p>}
+          {dayForm.expected && dayLocked ? <div className="rounded-xl bg-slate-50 p-3 text-sm text-slate-700">
+            <p className="font-bold">打刻済みのため閲覧のみです。変更が必要な場合は打刻修正申請を使用してください。</p>
+            <p className="mt-2">予定：{(dayRecord || dayForm.expected).scheduledStartTime || '未設定'} 〜 {(dayRecord || dayForm.expected).scheduledEndTime || '未設定'}</p>
+            <p>状態：{(dayRecord || dayForm.expected).status}</p>
+          </div> : <>
+            <fieldset disabled={busy || dayChanged || Boolean(!dayForm.expected && dayRecord)} className="space-y-3">
+              <label className="block text-sm font-bold">状態<select value={dayForm.status} onChange={event => updateDayForm({ status: event.target.value as AttendanceStatus })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3">
+                {!MANUAL_SHIFT_STATUSES.includes(dayForm.status) && <option>{dayForm.status}</option>}
+                {MANUAL_SHIFT_STATUSES.map(status => <option key={status}>{status}</option>)}
+              </select></label>
+              {!NO_TIME_STATUSES.includes(dayForm.status) && <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <label className="min-w-0 text-sm font-bold">開始時刻<input type="time" value={dayForm.startTime} onChange={event => updateDayForm({ startTime: event.target.value })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-2" /></label>
+                <label className="min-w-0 text-sm font-bold">終了時刻<input type="time" value={dayForm.endTime} onChange={event => updateDayForm({ endTime: event.target.value })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-2" /></label>
+                <label className="min-w-0 text-sm font-bold">休憩（分）<input type="number" min="0" max="480" step="1" value={dayForm.breakMinutes} onChange={event => updateDayForm({ breakMinutes: Number(event.target.value) })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-2" /></label>
+              </div>}
+              <label className="block text-sm font-bold">備考<textarea value={dayForm.note} onChange={event => updateDayForm({ note: event.target.value })} className="mt-1 min-h-20 w-full rounded-xl border border-slate-300 p-3" /></label>
+            </fieldset>
+            {dayError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-bold text-rose-800">{dayError}</p>}
+            <div className={dayForm.expected && onDeleteRecord ? 'grid gap-2 sm:grid-cols-2' : ''}>
+              <button type="button" disabled={busy || !editorRead.ready || dayChanged || Boolean(dayLeave || (!dayForm.expected && dayRecord))} onClick={() => void saveDay()} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-indigo-700 font-black text-white disabled:opacity-50"><Save className="h-5 w-5" />{dayForm.expected ? '変更を保存' : 'シフトを登録'}</button>
+              {dayForm.expected && onDeleteRecord && <button type="button" disabled={busy || dayChanged} onClick={() => void deleteDay()} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-rose-300 bg-rose-50 font-black text-rose-700 disabled:opacity-50"><Trash2 className="h-4 w-4" />シフトを削除</button>}
+            </div>
+          </>}
+          {dayRequest && <button type="button" disabled={busy} onClick={() => { setDayForm(null); setReviewRequest(dayRequest); }} className="min-h-11 w-full rounded-xl border border-slate-300 text-sm font-bold text-slate-700">この日のシフト希望を確認（{requestStatusLabel(dayRequest.status)}）</button>}
         </Modal>
       )}
       {reviewRequest && (
@@ -596,7 +672,7 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
           <div className={`rounded-xl border p-3 ${requestPanelTone(reviewRequest.status)}`}><strong className="block text-sm">{reviewRequest.recorderName}／{reviewRequest.requestedDate}</strong><span className="mt-1 block text-sm font-black">希望 {reviewRequest.requestedStartTime || '－'}〜{reviewRequest.requestedEndTime || '－'}・{reviewRequest.status}</span>{reviewRequest.note && <p className="mt-2 text-xs">メモ：{reviewRequest.note}</p>}</div>
           {reviewRequest.status === '申請中' && onReviewShiftRequest && <div className="grid grid-cols-2 gap-2"><button type="button" onClick={async () => { await onReviewShiftRequest(reviewRequest, true); setReviewRequest(null); }} className="min-h-12 rounded-xl bg-teal-600 font-black text-white">承認</button><button type="button" onClick={async () => { await onReviewShiftRequest(reviewRequest, false); setReviewRequest(null); }} className="min-h-12 rounded-xl border border-rose-300 font-black text-rose-700">却下</button></div>}
           {reviewRequest.status !== '申請中' && onDeleteShiftRequest && activeProfiles.find((profile) => profile.id === reviewRequest.recorderProfileId)?.employmentType === 'part_time' && <button type="button" disabled={busy} onClick={() => void deleteReviewedRequest()} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-rose-300 bg-rose-50 font-black text-rose-700 disabled:opacity-50"><Trash2 className="h-4 w-4" />{reviewRequest.status}済み希望を削除</button>}
-          <button type="button" onClick={() => { const profile = activeProfiles.find((item) => item.id === reviewRequest.recorderProfileId); const date = reviewRequest.requestedDate; setReviewRequest(null); if (profile) openDay(profile, date); }} className="min-h-11 w-full rounded-xl border border-slate-300 font-black text-slate-700">この日の勤務予定を編集</button>
+          <button type="button" onClick={() => { const profile = activeProfiles.find((item) => item.id === reviewRequest.recorderProfileId); const date = reviewRequest.requestedDate; setReviewRequest(null); if (profile) openDay(profile, date); }} className="min-h-11 w-full rounded-xl border border-slate-300 font-black text-slate-700">この日のシフトを開く</button>
         </Modal>
       )}
     </section>
@@ -604,9 +680,9 @@ export const StaffShiftManager: React.FC<StaffShiftManagerProps> = ({
 };
 
 const Modal = ({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) => (
-  <div className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/55 sm:items-center sm:p-4" role="dialog" aria-modal="true">
+  <div className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/55 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={title} onKeyDown={event => { if (event.key === 'Escape') onClose(); }}>
     <div className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-2xl bg-white p-4 shadow-2xl sm:rounded-2xl">
-      <div className="mb-4 flex items-center justify-between"><h3 className="text-lg font-black">{title}</h3><button type="button" onClick={onClose} className="grid h-10 w-10 place-items-center rounded-full bg-slate-100"><X className="h-5 w-5" /></button></div>
+      <div className="mb-4 flex items-center justify-between"><h3 className="text-lg font-black">{title}</h3><button type="button" aria-label="閉じる" onClick={onClose} className="grid h-10 w-10 place-items-center rounded-full bg-slate-100"><X className="h-5 w-5" /></button></div>
       <div className="space-y-4">{children}</div>
     </div>
   </div>
@@ -625,8 +701,8 @@ function getMonthDates(month: string) {
   return Array.from({ length: lastDay }, (_, index) => `${month}-${String(index + 1).padStart(2, '0')}`);
 }
 
-function isClockedRecord(record?: AttendanceRecord) {
-  return Boolean(record?.clockInAt || record?.clockOutAt || (record && ['出勤中', '休憩中', '退勤済み'].includes(record.status)));
+function shiftCellName(profile: RecorderProfile, date: string, record?: AttendanceRecord, request?: StaffShiftRequest, leave?: CalendarEvent) {
+  return `${profile.displayName} ${date}：${record ? isShiftLocked(record) ? '打刻済みのシフトを確認' : 'シフトを編集' : leave ? '休みを確認' : request ? 'シフト希望を確認' : '未登録のシフトを追加'}`;
 }
 
 function moveMonth(month: string, amount: number) {

@@ -150,6 +150,7 @@ interface HomeScreenProps {
   onDeleteMonthlyDailySchedules: (month: string, childId?: string) => Promise<MonthlyScheduleDeleteResult>;
   onSaveAttendance: (record: AttendanceRecord) => Promise<void> | void;
   onSaveAttendanceRecords: (records: AttendanceRecord[]) => Promise<void> | void;
+  onSaveManualShift?: (record: AttendanceRecord, expected?: AttendanceRecord) => Promise<void> | void;
   onDeleteAttendance: (record: AttendanceRecord) => Promise<void> | void;
   onSaveStaffShiftRequest: (request: StaffShiftRequest) => Promise<void> | void;
   onSaveShiftRequestDefaults: (recorderProfileId: string, startTime: string, endTime: string) => Promise<void> | void;
@@ -260,6 +261,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onDeleteMonthlyDailySchedules,
   onSaveAttendance,
   onSaveAttendanceRecords,
+  onSaveManualShift,
   onDeleteAttendance,
   onSaveStaffShiftRequest,
   onSaveShiftRequestDefaults,
@@ -596,7 +598,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           />
         )}
 
-        {activePanel === 'attendance' && <AttendanceHomePanel onLoadOperationalPeriod={onLoadOperationalPeriod} records={attendanceRecords} shiftTemplates={staffShiftTemplates} shiftRequests={staffShiftRequests} corrections={attendanceCorrections} recorderProfiles={recorderProfiles} activeRecorder={activeRecorder} canManageShifts={canManageShifts} canApproveCorrections={!organizationId || currentUser?.role === 'admin'} qrKioskEnabled={Boolean(organizationId)} canRegisterQrDevice={isFacilitySetupManager(currentUser?.role || "")} calendarEvents={calendarEvents} childrenList={childrenList} dailyChildPlans={dailyChildPlans} dailyTransportRequirements={dailyTransportRequirements} transportRuns={transportRuns} onSaveRecord={onSaveAttendance} onSaveRecords={onSaveAttendanceRecords} onDeleteRecord={onDeleteAttendance} onSaveShiftRequest={onSaveStaffShiftRequest} onSaveShiftRequestDefaults={onSaveShiftRequestDefaults} onReviewShiftRequest={onReviewStaffShiftRequest} onDeleteShiftRequest={onDeleteReviewedStaffShiftRequest} onPunch={onPunchAttendance} onRequestCorrection={onRequestAttendanceCorrection} onReviewCorrection={onReviewAttendanceCorrection} />}
+        {activePanel === 'attendance' && <AttendanceHomePanel onLoadOperationalPeriod={onLoadOperationalPeriod} records={attendanceRecords} shiftTemplates={staffShiftTemplates} shiftRequests={staffShiftRequests} corrections={attendanceCorrections} recorderProfiles={recorderProfiles} activeRecorder={activeRecorder} canManageShifts={canManageShifts} canApproveCorrections={!organizationId || currentUser?.role === 'admin'} qrKioskEnabled={Boolean(organizationId)} canRegisterQrDevice={isFacilitySetupManager(currentUser?.role || "")} calendarEvents={calendarEvents} childrenList={childrenList} dailyChildPlans={dailyChildPlans} dailyTransportRequirements={dailyTransportRequirements} transportRuns={transportRuns} onSaveRecord={onSaveAttendance} onSaveRecords={onSaveAttendanceRecords} onSaveManualShift={onSaveManualShift} onDeleteRecord={onDeleteAttendance} onSaveShiftRequest={onSaveStaffShiftRequest} onSaveShiftRequestDefaults={onSaveShiftRequestDefaults} onReviewShiftRequest={onReviewStaffShiftRequest} onDeleteShiftRequest={onDeleteReviewedStaffShiftRequest} onPunch={onPunchAttendance} onRequestCorrection={onRequestAttendanceCorrection} onReviewCorrection={onReviewAttendanceCorrection} />}
 
         {activePanel === 'calendar' && <CalendarPanel organizationId={organizationId} selfRecorderId={activeRecorder?.id} events={calendarEvents} recorderProfiles={recorderProfiles} childrenList={childrenList} selectedDate={todayWorkLaunch.date} onDateChange={(date) => setTodayWorkLaunch((current) => ({ ...current, date }))} canEdit={canEditCalendar} canManage={canManageCalendar} onSave={onSaveCalendarEvent} onImport={onImportCalendarEvents} onDelete={onDeleteCalendarEvent}
           transportRuns={transportRuns} onLoadOperationalPeriod={onLoadOperationalPeriod} initialEventId={calendarEventToOpen} onConsumeInitialEvent={() => setCalendarEventToOpen(undefined)}

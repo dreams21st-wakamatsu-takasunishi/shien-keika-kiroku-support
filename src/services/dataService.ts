@@ -3,6 +3,7 @@ import { recordSavePayload } from './recordSaveWorkflow';
 import { assertDraftMergeSynced } from '../utils/recordEntry';
 import { CALENDAR_IMPORT_LIMIT, calendarImportKey } from '../utils/calendarImport';
 import { normalizeWorkCalendarLabels, type WorkCalendarLabel } from '../utils/workCalendar';
+import { CLOCKED_SHIFT_STATUSES, isShiftLocked, manualShiftError, validShiftDate } from '../utils/manualShift';
 import {
   Announcement,
   AnnouncementConfirmation,
@@ -1230,11 +1231,55 @@ export async function saveAttendanceRecord(organizationId: string, record: Atten
   if (error) throw error;
 }
 
-export async function deleteAttendanceRecord(organizationId: string, recordId: string) {
-  const { error } = await assertSupabase().from('attendance_records').delete()
-    .eq('organization_id', organizationId)
-    .eq('id', recordId);
-  if (error) throw error;
+const lockedShiftStates = `(${CLOCKED_SHIFT_STATUSES.join(',')})`;
+const shiftChangedMessage = '勤務予定が更新・削除されたか、打刻済みになりました。勤務予定を開き直して確認してください。';
+const shiftTarget = (organizationId: string, record: AttendanceRecord) => ({
+  organization_id: organizationId,
+  id: record.id,
+  recorder_profile_id: record.recorderProfileId,
+  work_date: record.date,
+  updated_at: record.updatedAt,
+});
+
+/** Manual scheduling must not upsert an existing shift or modify punch data. */
+export async function saveManualAttendanceShift(organizationId: string, record: AttendanceRecord, expected?: AttendanceRecord): Promise<AttendanceRecord> {
+  if (!validShiftDate(record.date)) throw new Error('日付を確認してください。');
+  const validation = manualShiftError(record);
+  if (validation) throw new Error(validation);
+  if (isShiftLocked(record) || isShiftLocked(expected)) throw new Error('打刻済みの勤務予定は変更できません。');
+  if (expected && (!expected.updatedAt || expected.id !== record.id || expected.date !== record.date || expected.recorderProfileId !== record.recorderProfileId)) {
+    throw new Error(shiftChangedMessage);
+  }
+  const table = assertSupabase().from('attendance_records');
+  const schedule = {
+    scheduled_start_time: record.status === '欠勤' ? null : record.scheduledStartTime || null,
+    scheduled_end_time: record.status === '欠勤' ? null : record.scheduledEndTime || null,
+    scheduled_break_minutes: record.status === '欠勤' ? 0 : record.scheduledBreakMinutes || 0,
+    status: record.status,
+    note: record.note?.trim() || null,
+  };
+  const mutation = expected
+    ? table.update(schedule).match(shiftTarget(organizationId, expected))
+      .is('clock_in_at', null).is('clock_out_at', null).is('break_confirmed_at', null).is('confirmed_break_minutes', null)
+      .eq('break_periods', '[]').not('status', 'in', lockedShiftStates)
+    : table.insert({ ...schedule, organization_id: organizationId, id: record.id, recorder_profile_id: record.recorderProfileId, work_date: record.date });
+  const { data, error } = await mutation.select('*').maybeSingle();
+  if (error?.code === '23505') throw new Error('この職員・日付にはすでに勤務予定があります。一覧から既存の予定を開いてください。');
+  if (error) throw new Error('勤務予定を保存できませんでした。通信状況とシフト管理の権限を確認してください。');
+  if (!data) throw new Error(shiftChangedMessage);
+  return mapAttendanceRecord(data, new Map([[record.recorderProfileId, record.recorderName]]));
+}
+
+export async function deleteAttendanceRecord(organizationId: string, record: AttendanceRecord) {
+  if (isShiftLocked(record)) throw new Error('打刻済みの勤務予定は削除できません。');
+  if (!record.updatedAt) throw new Error(shiftChangedMessage);
+  const { data, error } = await assertSupabase().from('attendance_records').delete()
+    .match(shiftTarget(organizationId, record))
+    .is('clock_in_at', null).is('clock_out_at', null).is('break_confirmed_at', null).is('confirmed_break_minutes', null)
+    .eq('break_periods', '[]').not('status', 'in', lockedShiftStates)
+    .select('id').maybeSingle();
+  if (error) throw new Error('勤務予定を削除できませんでした。通信状況とシフト管理の権限を確認してください。');
+  if (!data) throw new Error(shiftChangedMessage);
 }
 
 export async function saveAttendanceRecords(

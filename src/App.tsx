@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {useRecordEntry} from './hooks/useRecordEntry';
 import {RecordEntryDialog} from './components/RecordEntryDialog';
 import {localInputDrafts,mergeLocalInputDrafts,type RecordEntryLaunch,type RecordEntrySignal} from './utils/recordEntry';
+import { isShiftLocked, sameShiftVersion } from './utils/manualShift';
 import {mergeOwnRecordDrafts} from './services/dataService';
 import {switchUserSafely,type PrepareUserSwitch} from './utils/userSwitch';
 import {activityDraftStorageKey,hasPendingActivityDraft,installActivityDraftCloseWarning} from './utils/activityDraftWarning';
@@ -124,6 +125,7 @@ import {
   saveAnnouncementConfirmation,
   saveAttendanceRecord,
   saveAttendanceRecords,
+  saveManualAttendanceShift,
   saveCalendarEvent,
   insertCalendarImport,
   saveDailyChildPlan,
@@ -1567,16 +1569,25 @@ export default function App() {
     }
   };
 
+  const handleSaveManualShift = async (record: AttendanceRecord, expected?: AttendanceRecord) => {
+    if (!canManageShifts) throw new Error('勤務予定を変更する権限がありません。');
+    const current = operationalRef.current.attendanceRecords.find(row => row.recorderProfileId === record.recorderProfileId && row.date === record.date);
+    if (isShiftLocked(current) || isShiftLocked(expected)) throw new Error('打刻済みの勤務予定は変更できません。打刻修正申請を使用してください。');
+    if (expected && !sameShiftVersion(current, expected)) throw new Error('勤務予定が変更されました。一覧から開き直してください。');
+    if (!expected && current) throw new Error('この職員・日付にはすでに勤務予定があります。');
+    const saved = organizationId ? await saveManualAttendanceShift(organizationId, record, expected) : record;
+    if (workspaceScopeRef.current !== workspaceScope) return;
+    setAttendanceRecords(previous => [saved, ...previous.filter(row => row.id !== saved.id)]);
+  };
+
   const handleDeleteAttendance = async (record: AttendanceRecord) => {
     if (!canManageShifts) throw new Error('勤務予定を削除する権限がありません。');
-    if (record.clockInAt || record.clockOutAt) throw new Error('打刻済みの勤務情報は削除できません。打刻修正申請を使用してください。');
-    try {
-      if (organizationId) await deleteAttendanceRecord(organizationId, record.id);
-      setAttendanceRecords((previous) => previous.filter((candidate) => candidate.id !== record.id));
-    } catch (error) {
-      persistError(error);
-      throw error;
-    }
+    const current = operationalRef.current.attendanceRecords.find(row => row.id === record.id);
+    if (isShiftLocked(record) || isShiftLocked(current)) throw new Error('打刻済みの勤務情報は削除できません。打刻修正申請を使用してください。');
+    if (!sameShiftVersion(current, record)) throw new Error('勤務予定が変更されました。一覧から開き直してください。');
+    if (organizationId) await deleteAttendanceRecord(organizationId, record);
+    if (workspaceScopeRef.current !== workspaceScope) return;
+    setAttendanceRecords(previous => previous.filter(candidate => candidate.id !== record.id));
   };
 
   const handleSaveStaffShiftTemplate = async (template: StaffShiftTemplate) => {
@@ -2561,6 +2572,7 @@ export default function App() {
             onDeleteMonthlyDailySchedules={handleDeleteMonthlyDailySchedules}
             onSaveAttendance={handleSaveAttendance}
             onSaveAttendanceRecords={handleSaveAttendanceRecords}
+            onSaveManualShift={handleSaveManualShift}
             onDeleteAttendance={handleDeleteAttendance}
             onSaveStaffShiftRequest={handleSaveStaffShiftRequest}
             onSaveShiftRequestDefaults={handleSaveShiftRequestDefaults}
