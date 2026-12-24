@@ -116,6 +116,7 @@ import {
   STUDY_FOCUS_SCALE_OPTIONS,
 } from '../data/weekdayTemplate';
 import {changeSchoolHomework,HOMEWORK_OUTCOMES} from '../utils/schoolHomework';
+import {mealDetailsHelpText,readMealPortion,updateMealDetails} from '../utils/mealDetails';
 import { generateStructuredWeekdaySummary } from '../utils/weekdayRecordSummary';
 import { isIntegratedHolidayTemplate, isStructuredHolidayTemplate, STANDARD_HOLIDAY_TEMPLATE } from '../data/holidayTemplate';
 import { UNIFIED_TEMPLATE, UNIFIED_TEMPLATE_ID } from '../data/unifiedTemplate';
@@ -385,6 +386,10 @@ function recordFieldTitle(field:TemplateField, fallback:string) {
   if (/_study_homework$/.test(field.id) && field.type==='homework_subjects') return '学校から宿題は出ていますか？';
   if (/_study_attitude$/.test(field.id) && field.type==='rating_scale') return '学習中の集中はどうでしたか？';
   return field.questionTitle || fallback;
+}
+
+function recordFieldHelp(field: TemplateField) {
+  return field.type === 'meal_details' ? mealDetailsHelpText(field.helpText) : field.helpText;
 }
 
 function createRecordModule(type: RecordModuleType): RecordModuleDraft {
@@ -1034,51 +1039,10 @@ function MealDetailsInput({
   options: string[];
   onChange: (answer: SectionFieldAnswer) => void;
 }) {
-  const details = answer.nestedDetails || {};
-  const minutes = String(details.minutes || '');
-  const portion = String(details.portion || '');
-  const didNotEat = portion === '食べていない';
-  const commit = (
-    nextMinutes: string,
-    nextPortion: string,
-    nextNote = answer.note || '',
-  ) => {
-    const parts = [
-      nextMinutes ? `食事時間：${nextMinutes}分` : '',
-      nextPortion ? `食事量：${nextPortion}` : '',
-    ].filter(Boolean);
-    onChange({
-      ...answer,
-      value: parts.join('／'),
-      note: nextNote,
-      nestedDetails: { ...details, minutes: nextMinutes, portion: nextPortion },
-    });
-  };
+  const portion = readMealPortion(answer);
 
   return (
     <div className="space-y-4">
-      {didNotEat ? (
-        <p className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-bold text-slate-600">
-          「食べていない」のため、食事時間の入力は不要です。
-        </p>
-      ) : (
-        <label className="block rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm font-black text-slate-700">
-          食事にかかった時間
-          <div className="mt-2 flex items-center gap-3">
-            <input
-              aria-label="昼食にかかった時間"
-              type="number"
-              min="0"
-              max="180"
-              inputMode="numeric"
-              value={minutes}
-              onChange={(event) => commit(event.target.value, portion)}
-              className={inputClass}
-            />
-            <span className="shrink-0 font-bold">分</span>
-          </div>
-        </label>
-      )}
       <div>
         <p className="mb-2 text-sm font-black text-slate-700">食べた量</p>
         <div className="grid gap-2 sm:grid-cols-3">
@@ -1088,7 +1052,7 @@ function MealDetailsInput({
               <button
                 key={option}
                 type="button"
-                onClick={() => commit(option === '食べていない' ? '' : minutes, option)}
+                onClick={() => onChange(updateMealDetails(answer, option))}
                 className={`${choiceClass} ${selected ? 'border-teal-600 bg-teal-600 text-white' : 'border-slate-300 bg-white text-slate-700'}`}
               >
                 {selected && <Check className="mr-1 inline h-4 w-4" />}
@@ -1103,7 +1067,7 @@ function MealDetailsInput({
         <textarea
           rows={3}
           value={answer.note || ''}
-          onChange={(event) => commit(didNotEat ? '' : minutes, portion, event.target.value)}
+          onChange={(event) => onChange(updateMealDetails(answer, portion, event.target.value))}
           placeholder="食事中の様子、食べにくかった物、必要だった声掛けなどを入力してください。"
           className={`${inputClass} mt-2`}
         />
@@ -2656,7 +2620,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
         field,
         displayNumber: 5 + index,
         title: recordFieldTitle(field,`${field.label}はどうですか？`),
-        help: field.helpText,
+        help: recordFieldHelp(field),
       }));
       next.push({
         id: 'module-menu',
@@ -2699,7 +2663,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
           moduleId: module.id,
           moduleType: module.type,
           title: recordFieldTitle(field,field.label),
-          help: field.helpText,
+          help: recordFieldHelp(field),
         }));
       });
       next.push({ id: 'review', kind: 'review', title: '入力内容を確認してください。' });
@@ -2720,7 +2684,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
         fieldId: field.id,
         displayNumber,
         title: recordFieldTitle(field,`${field.label}はどうですか？`),
-        help: field.helpText,
+        help: recordFieldHelp(field),
       });
       const lifeNumbers: Record<string, number> = {
         fatigue: 6,
@@ -2774,7 +2738,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
         fieldId: field.id,
         displayNumber,
         title: recordFieldTitle(field,`${field.label}はどうですか？`),
-        help: field.helpText,
+        help: recordFieldHelp(field),
       });
       const life = activeTemplate?.sections.find((section) => section.id === 'life');
       const lifeNumbers: Record<string, number> = {
@@ -2881,7 +2845,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
         sectionId: section.id,
         fieldId: field.id,
         title: recordFieldTitle(field,`${section.title}：${field.label}`),
-        help: field.helpText,
+        help: recordFieldHelp(field),
       }));
       next.push(
         {
@@ -3869,26 +3833,16 @@ export const RecordForm: React.FC<RecordFormProps> = ({
               });
             });
           }
-          if (field.type === 'meal_details') {
-            const details = answer?.nestedDetails || {};
-            const portion = String(details.portion || '').trim();
-            const missing = [
-              portion !== '食べていない' && !String(details.minutes || '').trim() ? '食事時間' : '',
-              !portion ? '食べた量' : '',
-            ].filter(Boolean);
-            if (missing.length > 0) {
-              checks.push({
-                id: `${childId}-${stepId}-meal-details`,
-                childId,
-                childName,
-                level: 'warning',
-                title: `${missing.join('・')}が未入力です`,
-                detail: portion === '食べていない'
-                  ? '食べた量を確認してください。食事時間は入力不要です。'
-                  : '昼食の時間と食べた量を確認してください。',
-                stepId,
-              });
-            }
+          if (field.type === 'meal_details' && !readMealPortion(answer)) {
+            checks.push({
+              id: `${childId}-${stepId}-meal-details`,
+              childId,
+              childName,
+              level: 'warning',
+              title: '食べた量が未入力です',
+              detail: '昼食で食べた量を確認してください。',
+              stepId,
+            });
           }
           if (field.type === 'hand_count' && answer?.value && answer.value !== 'タイピング練習に取り組んでいない') {
             const counts = parseHandCount(answer.value);
@@ -4603,7 +4557,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
           { type: 'pc', icon: Monitor, hint: 'PC課題・指使い・姿勢' },
           { type: 'certification', icon: Award, hint: '漢検などの検定' },
           { type: 'activity', icon: Palette, hint: '活動内容・積極性' },
-          { type: 'lunch', icon: Utensils, hint: '食事量・時間・備考' },
+          { type: 'lunch', icon: Utensils, hint: '食事量・備考' },
           { type: 'snack', icon: NotebookPen, hint: 'おやつの状況・備考' },
           { type: 'special', icon: Sparkles, hint: 'ABC整理または自由記入' },
           { type: 'other', icon: NotebookPen, hint: 'ほかに残したい記録' },
